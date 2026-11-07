@@ -279,6 +279,38 @@ describe('baseline schema', () => {
     expect(ftsMatches(database, 'Receipt')).toEqual([])
   })
 
+  it('enforces foreign keys on the connection `openDatabase` returns', () => {
+    const database = freshDatabase()
+    insertEmail(database, { id: 'a', subject: 'Hello', searchText: 'hello' })
+
+    // Asserts the connection's own state, with no pragma fiddling here — the
+    // test must not set the thing it is checking.
+    expect(database.pragma('foreign_keys', { simple: true })).toBe(1)
+    expect(() =>
+      database
+        .prepare("INSERT INTO email_recipients (email_id, address, kind) VALUES ('missing', 'x@y.test', 'to')")
+        .run(),
+    ).toThrow(/FOREIGN KEY constraint failed/)
+  })
+
+  it('deletes attachments and recipients along with their email', () => {
+    const database = freshDatabase()
+    insertEmail(database, { id: 'a', subject: 'With parts', searchText: 'parts' })
+    database
+      .prepare("INSERT INTO email_recipients (email_id, address, kind) VALUES ('a', 'to@example.test', 'to')")
+      .run()
+    database
+      .prepare(
+        `INSERT INTO attachments (id, email_id, resend_attachment_id, filename, created_at)
+         VALUES ('att1', 'a', 'ra1', 'report.pdf', ?)`,
+      )
+      .run(now())
+
+    database.prepare('DELETE FROM received_emails WHERE id = ?').run('a')
+    expect(database.prepare('SELECT COUNT(*) AS n FROM email_recipients').get()).toEqual({ n: 0 })
+    expect(database.prepare('SELECT COUNT(*) AS n FROM attachments').get()).toEqual({ n: 0 })
+  })
+
   it('rejects invalid enum values and cascades recipients away with their email', () => {
     const database = freshDatabase()
 

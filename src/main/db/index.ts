@@ -116,9 +116,11 @@ export function openDatabase(options: OpenDatabaseOptions): MailDatabase {
   try {
     assertSupportedSqlite(database)
     assertFtsAvailable(database)
-    // WAL keeps reads available while a sync batch writes. `foreign_keys` is
-    // per-connection, so it has to be set on every open, not baked into a file.
+    // WAL keeps reads available while a sync batch writes.
     database.pragma('journal_mode = WAL')
+    // §4 requires foreign keys on. better-sqlite3 already defaults this to ON,
+    // so stating it is belt-and-braces against the driver default changing; it
+    // is per-connection either way, so it is set on every open.
     database.pragma('foreign_keys = ON')
     // better-sqlite3 already defaults to 5000 ms; stated here so the lock-wait
     // budget is a deliberate choice rather than an inherited default.

@@ -102,6 +102,22 @@ describe('runMigrations', () => {
     }
   })
 
+  it('refuses to open a database written by a newer build', () => {
+    const database = new Database(':memory:')
+    const older: Migration[] = [{ id: '0000_probe', up: (db) => db.exec('CREATE TABLE probe (id TEXT PRIMARY KEY)') }]
+    const newer: Migration[] = [
+      ...older,
+      { id: '0001_probe', up: (db) => db.exec('CREATE TABLE probe2 (id TEXT PRIMARY KEY)') },
+    ]
+
+    // A newer build applies both, then an older build sees an id it cannot know.
+    runMigrations(database, { migrations: newer })
+    expect(() => runMigrations(database, { migrations: older })).toThrow(
+      'Database has migration "0001_probe" which this build does not know',
+    )
+    database.close()
+  })
+
   it('leaves neither schema nor ledger behind when a migration throws', () => {
     const database = new Database(':memory:')
     const migrations: Migration[] = [
