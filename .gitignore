@@ -1,0 +1,21 @@
+# deps & build
+node_modules/
+dist/
+out/
+build/
+*.tsbuildinfo
+
+# secrets (never commit)
+.env
+.env.*
+!.env.example
+*.local
+.spike-out/
+
+# logs
+logs/
+*.log
+
+# os junk
+.DS_Store
+Thumbs.db

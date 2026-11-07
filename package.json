@@ -1,0 +1,27 @@
+{
+  "name": "resend-local-mail-client",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Spike-only bootstrap (issue 01). The real project skeleton is A-01 and replaces this file.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "spike:domains": "tsx spikes/check-domains.ts",
+    "spike:enable-receiving": "tsx spikes/enable-receiving.ts",
+    "spike:v001": "tsx spikes/v001-receiving.ts",
+    "spike:v003": "tsx spikes/v003-headers.ts"
+  },
+  "dependencies": {
+    "resend": "6.37.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
