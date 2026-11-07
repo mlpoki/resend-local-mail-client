@@ -3,13 +3,17 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "Spike-only bootstrap (issue 01). The real project skeleton is A-01 and replaces this file.",
+  "main": "out/main/index.cjs",
+  "description": "Windows-local Resend mail workbench: catch-all receiving, local archive, search and single-message replies.",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron .",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit -p tsconfig.json && vue-tsc --noEmit -p tsconfig.web.json",
     "spike:domains": "tsx spikes/check-domains.ts",
     "spike:enable-receiving": "tsx spikes/enable-receiving.ts",
     "spike:verify-domain": "tsx spikes/verify-domain.ts",
@@ -21,12 +25,19 @@
     "spike:v008": "tsx spikes/v008-retention.ts"
   },
   "dependencies": {
-    "resend": "6.37.0"
+    "resend": "6.37.0",
+    "vue": "3.5.45",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
+    "@vitejs/plugin-vue": "6.0.10",
+    "electron": "45.1.0",
+    "electron-vite": "6.0.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.8"
+    "vite": "8.3.6",
+    "vitest": "^2.1.8",
+    "vue-tsc": "3.3.14"
   }
 }

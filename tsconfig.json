@@ -12,5 +12,12 @@
     "noUncheckedIndexedAccess": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["spikes/**/*.ts"]
+  "include": [
+    "electron.vite.config.ts",
+    "spikes/**/*.ts",
+    "src/main/**/*.ts",
+    "src/preload/**/*.ts",
+    "src/shared/**/*.ts",
+    "tests/**/*.ts"
+  ]
 }
