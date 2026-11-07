@@ -55,6 +55,26 @@ Standards 与 Spec 两轴都指出真问题，已逐条修：
 - 测试去重：两个文件各有一份 XOR 假 protector，抽到 `tests/main/fake-protector.ts` 与 `tests/main/temporary-credential-file.ts`。
 - 每条关键断言都做过变异对照：去掉明文护栏 → 3 个用例失败；先存后验 → 2 个失败；改回同步 safeStorage → 3 个失败；翻转引导条条件 → 2 个失败；故意写坏一条 E2E 断言 → 退出码 1。
 
+### 2026-11-07 补充边界测试（第二轮）
+
+第一轮只验了正常路径。这一轮把「本票范围内、但正常路径跑不到」的情况补测，脚本 `scripts/e2e-credentials-edge.mjs`（`pnpm e2e:credentials:edge`），与主脚本共用 `scripts/lib/electron-harness.mjs`，避免两份 launch 逻辑漂移。**31/31 通过**，合计 57/57。
+
+| 场景 | 结果 |
+|---|---|
+| 强杀进程后重启 | 凭据文件仍在，但**读不出来**：`Local State` 未落盘 → 主密钥丢失。界面正常回到引导页，不白屏不崩溃 |
+| 崩溃后恢复 | 重填 Key 成功 → 正常退出 → 重启后仍为已配置 |
+| 凭据文件被截断/损坏 | 应用正常启动，按「未配置」处理，显示引导页可重填，重填后恢复 |
+| 未配置时重启 | 回到引导页（跳过得按会话，不持久）——不是死锁，按钮仍在 |
+| Console / CSP | 0 条 CSP 违规，0 条 error 级消息，表单可交互 |
+| Key 轮换 | 连续 set 只留一个 `api-key.json`，无临时文件残留 |
+| 日志泄漏路径 | 无效 Key 的失败路径确实写了日志（`credential.set` 有记录），但日志里既无真实 Key 也无无效 Key |
+| 全 profile 字节扫描 | 除 Chromium `Local State`（DPAPI 主密钥，本身不含 API Key，已单独断言）外 0 命中 |
+
+说明两点：
+
+- **强杀导致凭据丢失是平台行为，不是本票缺陷。** 已用「观测」而非「规范要求」记录：断言写的是「是否仍可读」并打印结果，不去要求它必须存活——那样会假装平台给了它给不了的耐久性。恢复路径已单独验证。
+- 这一轮自己先踩了两次坑并修掉：一是断言在 Vue 挂载前查 DOM（假 FAIL），二是审计断言只数行数、不验 `result` 列——变异测试（删掉失败的那行审计）证明只有加了 `result` 校验才能真正抓住回归。两个脚本也各做了一次负向对照，确认断言失败时退出码为 1。
+
 ### 已知偏差（用户已确认接受）
 
 1. **A-11 的验收命令写的是 `pnpm exec playwright test tests/e2e/onboarding.spec.ts`**，本机没有 Playwright，也没有 `tests/e2e/`。本次用自写 CDP 脚本 `scripts/e2e-credentials.mjs`（`pnpm e2e:credentials`）覆盖同等断言，并验证过它在断言失败时退出码为 1（负向对照）。等打包阶段（D-07）统一引入 Playwright 时再迁移。

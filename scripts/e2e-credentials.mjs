@@ -16,323 +16,34 @@
  * Usage: node scripts/e2e-credentials.mjs [--keep]
  */
 
-import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
-import {
-  cpSync,
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-} from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import {
+  collectLogFiles,
+  createResults,
+  credentialFile,
+  launch,
+  loadLocalKey,
+  readAuditRows,
+  scanFor,
+  sleep,
+  stopGracefully,
+  waitFor,
+} from './lib/electron-harness.mjs'
+
+const require = createRequire(import.meta.url)
 
 const projectRoot = resolve(import.meta.dirname, '..')
 const keep = process.argv.includes('--keep')
 
-/** Deterministic, cached choice of binary; decided by an actual app launch. */
-let electronBinary = null
-
-/**
- * Picks an Electron binary that can actually run the app.
- *
- * An Electron binary living *inside* the workspace directory reports
- * `--version` fine but exits immediately (code `0xc0000003`) as soon as it loads
- * the app — recorded in issue 02 and still true on 2026-11-07 — while an
- * identical copy outside the workspace runs normally. So the check is a real
- * launch, not `--version`. `ELECTRON_EXEC_PATH` overrides the whole probe.
- */
-function candidateBinaries() {
-  if (process.env['ELECTRON_EXEC_PATH']) return [process.env['ELECTRON_EXEC_PATH']]
-  const bundled = join(projectRoot, 'node_modules', 'electron', 'dist', 'electron.exe')
-  const staging = join(tmpdir(), 'resend-e2e-electron')
-  const copy = join(staging, 'electron.exe')
-  if (!existsSync(copy)) {
-    cpSync(join(projectRoot, 'node_modules', 'electron', 'dist'), staging, { recursive: true })
-  }
-  return [bundled, copy]
-}
-
-async function resolveElectronBinary() {
-  if (electronBinary !== null) return electronBinary
-  let lastError = null
-  for (const binary of candidateBinaries()) {
-    try {
-      await smokeLaunch(binary)
-      electronBinary = binary
-      if (binary.includes('resend-e2e-electron')) {
-        console.log(`note: using the Electron copy outside the workspace (${binary})`)
-      }
-      return binary
-    } catch (error) {
-      lastError = error
-    }
-  }
-  throw new Error(`no usable Electron binary: ${lastError?.message ?? 'unknown'}`)
-}
-
-/** Launches the app on a throwaway profile and waits for the CDP target. */
-async function smokeLaunch(binary) {
-  const profile = mkdtempSync(join(tmpdir(), 'resend-smoke-'))
-  const port = 9300 + Math.floor(Math.random() * 400)
-  const env = { ...process.env }
-  delete env['ELECTRON_RUN_AS_NODE']
-
-  const child = spawn(
-    binary,
-    ['.', `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`],
-    { cwd: projectRoot, env, stdio: ['ignore', 'pipe', 'pipe'] },
-  )
-  let output = ''
-  child.stdout.on('data', (chunk) => {
-    output += chunk.toString()
-  })
-  child.stderr.on('data', (chunk) => {
-    output += chunk.toString()
-  })
-
-  try {
-    await waitFor(
-      async () => {
-        if (child.exitCode !== null) {
-          throw new Error(`exited with code ${child.exitCode}: ${output.trim().slice(0, 300)}`)
-        }
-        const targets = await fetchJson(`http://127.0.0.1:${port}/json/list`)
-        return targets.find((entry) => entry.type === 'page') ?? null
-      },
-      { timeoutMs: 25000, what: 'a smoke launch CDP target' },
-    )
-  } finally {
-    child.kill()
-    await new Promise((done) => {
-      child.once('exit', done)
-      setTimeout(done, 3000)
-    })
-    rmSync(profile, { recursive: true, force: true })
-  }
-}
-
-// ---------------------------------------------------------------- environment
-
-function loadLocalKey() {
-  const path = join(projectRoot, '.env.local')
-  if (!existsSync(path)) return null
-  for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
-    const match = /^\s*RESEND_API_KEY\s*=\s*(.*?)\s*$/.exec(line)
-    if (match?.[1]) return match[1].replace(/^(['"])(.*)\1$/, '$2')
-  }
-  return null
-}
+// The launch path, CDP client and profile scanners live in one shared module so
+// this driver and the edge-case driver cannot drift apart.
+const { record, finish } = createResults()
 
 const realKey = loadLocalKey()
 const bogusKey = 're_BOGUS_KEY_0000000000000000'
-
-// --------------------------------------------------------------------- harness
-
-const results = []
-
-function record(name, passed, detail) {
-  results.push({ name, passed, detail })
-  const label = passed ? 'PASS' : 'FAIL'
-  console.log(`${label}  ${name}${detail ? ` — ${detail}` : ''}`)
-}
-
-function sleep(ms) {
-  return new Promise((done) => setTimeout(done, ms))
-}
-
-/** Minimal CDP client over the DevTools websocket, using only Node built-ins. */
-class CdpSession {
-  constructor(socket) {
-    this.socket = socket
-    this.nextId = 1
-    this.pending = new Map()
-    this.socket.addEventListener('message', (event) => {
-      const payload = JSON.parse(typeof event.data === 'string' ? event.data : event.data.toString())
-      if (payload.id === undefined) return
-      const waiter = this.pending.get(payload.id)
-      if (!waiter) return
-      this.pending.delete(payload.id)
-      if (payload.error) waiter.reject(new Error(payload.error.message))
-      else waiter.resolve(payload.result)
-    })
-  }
-
-  send(method, params = {}) {
-    const id = this.nextId++
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
-      this.socket.send(JSON.stringify({ id, method, params }))
-    })
-  }
-
-  /** Evaluates an expression in the page and returns its JSON value. */
-  async evaluate(expression) {
-    const result = await this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-      userGesture: true,
-    })
-    if (result.exceptionDetails) {
-      const text = result.exceptionDetails.exception?.description ?? result.exceptionDetails.text
-      throw new Error(`page threw: ${text}`)
-    }
-    return result.result.value
-  }
-
-  close() {
-    try {
-      this.socket.close()
-    } catch {}
-  }
-}
-
-async function waitFor(fn, { timeoutMs = 20000, intervalMs = 150, what = 'condition' } = {}) {
-  const deadline = Date.now() + timeoutMs
-  let lastError = null
-  while (Date.now() < deadline) {
-    try {
-      const value = await fn()
-      if (value) return value
-      lastError = null
-    } catch (error) {
-      lastError = error
-    }
-    await sleep(intervalMs)
-  }
-  throw new Error(`timed out waiting for ${what}${lastError ? `: ${lastError.message}` : ''}`)
-}
-
-async function fetchJson(url) {
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`)
-  return response.json()
-}
-
-/** Launches the app with its own profile and returns handle + CDP session. */
-async function launch(profileDir, port) {
-  const binary = await resolveElectronBinary()
-  // Electron treats the mere presence of this variable as "be a Node host", even
-  // when it is empty, so it has to be dropped rather than blanked.
-  const env = { ...process.env, ELECTRON_ENABLE_LOGGING: '1' }
-  delete env['ELECTRON_RUN_AS_NODE']
-
-  // `--user-data-dir` is Electron's own switch, so the run gets a throwaway
-  // profile without any test-only seam in the app's source.
-  const child = spawn(
-    binary,
-    ['.', `--user-data-dir=${profileDir}`, '--remote-debugging-port=' + port],
-    { cwd: projectRoot, env, stdio: ['ignore', 'pipe', 'pipe'] },
-  )
-
-  const logs = []
-  child.stdout.on('data', (chunk) => logs.push(chunk.toString()))
-  child.stderr.on('data', (chunk) => logs.push(chunk.toString()))
-
-  const target = await waitFor(
-    async () => {
-      if (child.exitCode !== null) {
-        throw new Error(`app exited with code ${child.exitCode}: ${logs.join('').trim().slice(0, 400)}`)
-      }
-      const targets = await fetchJson(`http://127.0.0.1:${port}/json/list`)
-      return targets.find((entry) => entry.type === 'page' && entry.webSocketDebuggerUrl) ?? null
-    },
-    { what: 'the renderer devtools target' },
-  )
-
-  const socket = new WebSocket(target.webSocketDebuggerUrl)
-  await new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve, { once: true })
-    socket.addEventListener('error', () => reject(new Error('devtools socket failed')), { once: true })
-  })
-
-  const cdp = new CdpSession(socket)
-  await cdp.send('Runtime.enable')
-  return { child, cdp, logs }
-}
-
-/**
- * Stops the app the way a user does: close the window, let Electron quit.
- *
- * A hard kill is the wrong instrument here. Chromium persists its `os_crypt`
- * master key to `Local State` during a graceful shutdown (measured 2026-11-07;
- * `SIGKILL` loses it and every stored blob becomes undecryptable until the key
- * is regenerated). The ticket's requirement is "restart the app", which is the
- * graceful path, so that is what gets exercised.
- */
-async function stop(handle) {
-  const exited = new Promise((done) => {
-    handle.child.once('exit', done)
-    setTimeout(done, 15000)
-  })
-  try {
-    // Closing the last window is what `app.quit()` hooks into.
-    await handle.cdp.evaluate(`window.close(); true`)
-  } catch {
-    // The socket dies with the page; that is expected during shutdown.
-  }
-  handle.cdp.close()
-  await exited
-  if (handle.child.exitCode === null) {
-    handle.child.kill()
-    await new Promise((done) => {
-      handle.child.once('exit', done)
-      setTimeout(done, 3000)
-    })
-  }
-}
-
-/** Reads the credential file the app writes, to prove it is not plaintext. */
-function credentialFile(profileDir) {
-  const candidate = join(profileDir, 'credentials', 'api-key.json')
-  return existsSync(candidate) ? candidate : null
-}
-
-function collectLogFiles(profileDir) {
-  const directory = join(profileDir, 'logs')
-  if (!existsSync(directory)) return []
-  return readdirSync(directory)
-    .map((name) => join(directory, name))
-    .filter((path) => path.endsWith('.log'))
-}
-
-/**
- * Reads `audit_logs.action` rows from the real archive file.
- *
- * This opens the database read-only through better-sqlite3: the app has already
- * exited by the time it runs, and the table is the one `docs/v1-scope.md` §4
- * defines.
- */
-function readAuditRows(databasePath) {
-  if (!existsSync(databasePath)) return []
-  return createRequire(import.meta.url)('better-sqlite3')(databasePath, { readonly: true })
-    .prepare('SELECT action FROM audit_logs ORDER BY created_at')
-    .all()
-    .map((row) => String(row.action))
-}
-
-function scanFor(dir, needle) {
-  const hits = []
-  if (!existsSync(dir)) return hits
-  const stack = [dir]
-  while (stack.length > 0) {
-    const current = stack.pop()
-    for (const entry of readdirSync(current, { withFileTypes: true })) {
-      const path = join(current, entry.name)
-      if (entry.isDirectory()) {
-        stack.push(path)
-        continue
-      }
-      const bytes = readFileSync(path)
-      // latin1 keeps byte-level matches working for binary files such as WAL/SHM.
-      if (bytes.toString('latin1').includes(needle)) hits.push(path)
-    }
-  }
-  return hits
-}
 
 // ------------------------------------------------------------------------ main
 
@@ -342,7 +53,7 @@ console.log(`profile: ${profileDir}`)
 let handle = null
 try {
   // ---- launch 1: onboarding ------------------------------------------------
-  handle = await launch(profileDir, 9333)
+  handle = await launch(profileDir)
 
   const firstView = await waitFor(
     async () => {
@@ -524,12 +235,12 @@ try {
     storedFile ?? '文件缺失',
   )
 
-  await stop(handle)
+  await stopGracefully(handle)
   handle = null
   await sleep(600)
 
   // ---- launch 2: restart persistence --------------------------------------
-  handle = await launch(profileDir, 9334)
+  handle = await launch(profileDir)
 
   const afterRestart = await waitFor(
     async () => {
@@ -601,16 +312,17 @@ try {
   )
 
   // §7.9: every credential write lands in audit_logs, and never the key itself.
-  const auditRows = readAuditRows(join(profileDir, 'database', 'mail.db'))
+  const auditRows = readAuditRows(join(profileDir, 'database', 'mail.db'), require)
+  const auditActions = auditRows.map((row) => row.action)
   record(
     '凭据写入落了 audit_logs（set 与 clear 都有行）',
-    auditRows.includes('credential.set') && auditRows.includes('credential.clear'),
-    auditRows.join(', ') || '0 行',
+    auditActions.includes('credential.set') && auditActions.includes('credential.clear'),
+    auditActions.join(', ') || '0 行',
   )
   record(
     'audit_logs 里没有 Key',
-    auditRows.every((row) => !row.includes(realKey)),
-    `${auditRows.length} 行`,
+    !JSON.stringify(auditRows).includes(realKey),
+    auditRows.length + ' 行',
   )
 
   // ---- unconfigured shell must not block ----------------------------------
@@ -683,7 +395,7 @@ try {
   )
   record('运行期 Key 失效给出可见提示', banner.length > 0, banner)
 } finally {
-  if (handle) await stop(handle).catch(() => {})
+  if (handle) await stopGracefully(handle).catch(() => {})
   if (keep) {
     console.log(`kept profile at ${profileDir}`)
   } else {
@@ -693,9 +405,4 @@ try {
   }
 }
 
-const failed = results.filter((entry) => !entry.passed)
-console.log(`\n${results.length - failed.length}/${results.length} passed`)
-if (failed.length > 0) {
-  for (const entry of failed) console.log(`  FAILED: ${entry.name} — ${entry.detail ?? ''}`)
-  process.exitCode = 1
-}
+finish()

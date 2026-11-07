@@ -23,7 +23,9 @@
     "spike:v004": "tsx spikes/v004-routing.ts",
     "spike:v007": "tsx spikes/v007-idempotency.ts",
     "spike:v008": "tsx spikes/v008-retention.ts",
-    "e2e:credentials": "node scripts/e2e-credentials.mjs"
+    "e2e:credentials": "node scripts/e2e-credentials.mjs",
+    "e2e:credentials:edge": "node scripts/e2e-credentials-edge.mjs",
+    "e2e:credentials:all": "node scripts/e2e-credentials.mjs && node scripts/e2e-credentials-edge.mjs"
   },
   "dependencies": {
     "better-sqlite3": "13.0.3",
