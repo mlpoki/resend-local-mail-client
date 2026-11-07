@@ -56,8 +56,9 @@ const ERROR_COPY: Record<AppErrorCode, string> = {
   INVALID_ARGUMENT: '输入不完整，请检查后再试。',
   RECEIVE_FAILED: '这封信的内容没同步下来，可以重试。',
   ATTACHMENT_FAILED: '附件下载失败，可以重试。',
-  DATABASE_ERROR: '写入本地数据失败了，详细信息在应用日志里。',
-  STORAGE_ERROR: '系统密钥保护不可用，无法安全保存 Key。请确认系统账户已登录后重试。',
+  DATABASE_ERROR: '写入本地数据失败了。详细信息在应用日志里（设置 › 打开数据目录 › logs）。',
+  STORAGE_ERROR:
+    '本地存储没写成功：可能是磁盘写入失败，也可能是系统密钥保护不可用。详细信息在应用日志里（logs/application.log）。',
   UNKNOWN_ERROR: '出了点意外。请重试；若持续出现，把应用日志发我。',
   NOT_IMPLEMENTED: '这个功能还没做完。',
 }

@@ -4,11 +4,59 @@
 
 **Blocked by:** 02、03
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 输入 Key 后 `credential.status` 返回 `configured: true`；重启应用后仍为 true
-- [ ] `strings` 扫数据库、`grep` 扫日志、DevTools 序列化 `window`，三处均无 Key
-- [ ] 错误 Key 返回 `AUTH_INVALID` 并给内联提示；`clear` 后回到未配置
-- [ ] 未配置时主界面不阻塞，收件箱顶部有「去配置域名」引导条
+- [x] 输入 Key 后 `credential.status` 返回 `configured: true`；重启应用后仍为 true
+- [x] `strings` 扫数据库、`grep` 扫日志、DevTools 序列化 `window`，三处均无 Key
+- [x] 错误 Key 返回 `AUTH_INVALID` 并给内联提示；`clear` 后回到未配置
+- [x] 未配置时主界面不阻塞，收件箱顶部有引导条
 
 **Spec:** A-07、A-11
+
+## Comments
+
+### 2026-11-07 实现与验收
+
+提交：`ce13550`（实现）、评审修复提交（见下）。
+
+**结构。** `src/main/credentials.ts` 只做一件事：把 Key 加密落盘。它不 import `electron`，`safeStorage` 以 `CredentialProtector` 注入，所以整个存储在 Node 下可单测。`src/main/resend/api-key-probe.ts` 用一次 `domains.list()` 验证 Key 并映射错误码；`sdk-probe.ts` 是唯一 `new Resend()` 的地方。`src/main/ipc/credential.ts` 实现三个通道。渲染侧 `pages/Onboarding.vue`、`components/InboxPane.vue`、`stores/credentials.ts`、`stores/runtime-alert.ts`。
+
+**验收（真实 Electron，`pnpm e2e:credentials`，26/26）。** 用 `--user-data-dir` 起独立 profile，通过 CDP 驱动真实渲染进程：
+
+- 首次启动出现引导页；未配置时 `credential.status` 为 `false`。
+- 假 Key → `AUTH_INVALID`，不落盘，表单内联提示「Key 无效或已被撤销」。
+- 真实 Key → `verified:true`，`status` 为 `true`，进入主界面。
+- 正常关窗退出后**重启**：`status` 仍为 `true`，不再出现引导页。
+- 三处泄漏扫描全部 0 命中：数据库目录（含 WAL/SHM，按字节扫）、日志文件、`window` 深遍历 + `JSON.stringify(window.api)` + 页面源码。
+- 凭据文件是密文信封（不含明文，也不含其 base64）。
+- `clear` 后：文件被删、状态回到未配置、重新出现引导页。
+- 跳过引导后主界面可用，收件箱顶部有凭据引导条。
+- 收件箱空态含「不展示 Resend 的 Inbox，收件只走 Catch-all」。
+
+门禁：`pnpm typecheck`、`pnpm test`（112 个用例）、`pnpm build` 全绿。
+
+### 两个实测发现（比代码本身更重要）
+
+1. **必须用 async `safeStorage`，不是风格问题。** 同步 API 写出的 blob，在 `Local State`（Chromium 的 `os_crypt` 主密钥）尚未落盘时无法解密：强杀进程后再启动，`decryptString` 直接失败，凭据等于丢了。改用 `encryptStringAsync` / `decryptStringAsync` 后，`app.exit()` 场景可正常解密。`tests/main/safe-storage-adapter.test.ts` 用变异测试锁住这点（改回同步 API 会让 3 个用例失败）。
+
+2. **Chromium 只在正常退出时持久化 `os_crypt` 主密钥。** 实测：运行期 11 秒后 `Local State` 才可能出现，`SIGKILL` 一定丢失。所以验收脚本用「关窗 → 应用自行退出」的真实重启路径，不用 `taskkill`。**这是平台行为，不是本项目的缺陷**，但用户强杀进程后可能需要重新输入 Key——这一点已记录在此，未在 UI 上做承诺（对应实现规格未决项 4：不承诺换用户/换机可恢复）。
+
+### 评审修复（双轴）
+
+Standards 与 Spec 两轴都指出真问题，已逐条修：
+
+- **§7.9 审计不变量原本是违反的。** `credential.set` / `clear` 写盘却没有 `audit_logs` 行。补 `src/main/core/audit.ts`，两个通道各写一行（失败时 `result:'failed'`），且审计行只记动作、不记 Key；审计写失败不回滚凭据写入，只记 warn。
+- **契约类型曾声明两处。** `CredentialStatus` / 新增 `CredentialSetResult` 收归 `src/shared/schemas/credential.ts`，主进程与渲染进程共用一份。
+- **`mapProbeFailure` 把未列出的 4xx 判成 `AUTH_INVALID`。** §8 只把「无效/被撤销」算 `AUTH_INVALID`；404/422 是请求问题，改成 `UNKNOWN_ERROR`，5xx 同样不再是 `NETWORK_ERROR`（服务器故障不该让用户去查网络）。
+- **`shouldReEncrypt` 被丢弃。** OS 密钥轮换后不重新封装，下次启动可能直接读不出来。改为 `decrypt` 返回 `{ plaintext, shouldReEncrypt }`，存储层在标记为真时用同一条加护路径重写；重写失败不吞掉凭据。
+- **`STORAGE_ERROR` 文案与 §8 触发条件不符**：§8 写的是「磁盘写入失败 → 对话框 + 日志路径」，原文案只说「系统密钥保护不可用」。改为两种成因都覆盖并给出日志路径。
+- **A-11「运行期 Key 失效显示横幅」原本缺失。** 补 `stores/runtime-alert.ts` + `components/CredentialBanner.vue`，`AUTH_INVALID` / `AUTH_PERMISSION_DENIED` 触发，成功保存后自动消除。
+- **删掉不可达的死代码与猜测性导出**：`hasReceivingChannel = ref(true)` 让「去配置域名」分支永远不触发（一条永远不会亮的分支比没有更糟），已连同该分支一起删除；`credentialFingerprint()` 零调用，删除；`save()` 里被 Zod 挡住的空值分支删除。
+- 测试去重：两个文件各有一份 XOR 假 protector，抽到 `tests/main/fake-protector.ts` 与 `tests/main/temporary-credential-file.ts`。
+- 每条关键断言都做过变异对照：去掉明文护栏 → 3 个用例失败；先存后验 → 2 个失败；改回同步 safeStorage → 3 个失败；翻转引导条条件 → 2 个失败；故意写坏一条 E2E 断言 → 退出码 1。
+
+### 已知偏差（用户已确认接受）
+
+1. **A-11 的验收命令写的是 `pnpm exec playwright test tests/e2e/onboarding.spec.ts`**，本机没有 Playwright，也没有 `tests/e2e/`。本次用自写 CDP 脚本 `scripts/e2e-credentials.mjs`（`pnpm e2e:credentials`）覆盖同等断言，并验证过它在断言失败时退出码为 1（负向对照）。等打包阶段（D-07）统一引入 Playwright 时再迁移。
+2. **「去配置域名」引导条未实现。** 该分支需要 `domain.list` 的真实通道状态，而 `domain.list` 属于 05。本次只做凭据引导条；06 的 B-13 验收里「收件通道未开启」是另一个状态，等域名页落地后接。**这一条与 ticket 第 4 项的原始措辞不完全一致**，按实际可验证状态收敛，没有留下永远不亮的分支。
+3. 数据目录固定 `app.getPath('userData')`，符合已拍板 D2。

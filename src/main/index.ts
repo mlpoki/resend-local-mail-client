@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, safeStorage } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { createAuditWriter } from './core/audit'
 import { createCredentialStore, createSafeStorageProtector } from './credentials'
 import { closeDatabase, openDatabase, type MailDatabase } from './db'
 import { getLogger, initAppLogger } from './log'
@@ -93,13 +94,21 @@ function createMainWindow(): void {
  * The credential store is created up front, but it only reads from disk on
  * demand, so an unconfigured machine pays nothing for it.
  */
-function buildHandlers(): IpcHandlerMap {
+function buildHandlers(archive: MailDatabase): IpcHandlerMap {
   const store = createCredentialStore({
     file: join(app.getPath('userData'), 'credentials', 'api-key.json'),
     protector: createSafeStorageProtector(safeStorage),
   })
+  // §7.9: credential writes are audited. A missing archive would be fatal
+  // before this point, so the writer always has its table.
+  const audit = createAuditWriter({ database: archive })
   return {
-    ...createCredentialHandlers({ store, probe: createSdkApiKeyProbe() }),
+    ...createCredentialHandlers({
+      store,
+      probe: createSdkApiKeyProbe(),
+      audit,
+      logger: logger.child('credential'),
+    }),
   }
 }
 
@@ -116,7 +125,7 @@ if (hasLock) {
 
   void app.whenReady().then(() => {
     database = openArchive()
-    const router = createIpcRouter(buildHandlers(), logger.child('ipc'))
+    const router = createIpcRouter(buildHandlers(database), logger.child('ipc'))
     registerIpcHandlers(ipcMain, router)
     createMainWindow()
 

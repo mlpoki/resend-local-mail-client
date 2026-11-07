@@ -1,35 +1,23 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-
 /**
  * Inbox shell.
  *
- * This task owns the two states the inbox must distinguish at the top of the
- * pane (implementation spec A-11):
- *   - no credential at all → a guide bar pointing at setup, never a blocked UI;
- *   - no usable receiving channel → "go configure a domain", which is *not* the
- *     same thing as "no mail yet" (`docs/v1-scope.md` §9).
+ * At this point in the build the inbox has exactly one prerequisite it can
+ * actually evaluate: whether an API key is configured. The empty state must not
+ * claim "no mail yet" while a prerequisite is missing (`docs/v1-scope.md` §9),
+ * so the guide bar explains the real cause instead.
+ *
+ * The separate "no receiving channel" bar needs the channel list from
+ * `domain.list`, which lands with the domains page (task 05); it is deliberately
+ * not stubbed here, because a bar that can never fire is worse than no bar.
  */
-const props = defineProps<{
+defineProps<{
   configured: boolean
-  /** True when at least one receiving channel exists. A11 wires the real value. */
-  hasReceivingChannel: boolean
 }>()
 
 const emit = defineEmits<{
   (event: 'configure'): void
-  (event: 'configure-domain'): void
 }>()
-
-/**
- * Whichever prerequisite is missing first. The inbox is never blocked: with no
- * key the list simply stays empty and the bar explains why.
- */
-const guide = computed<'credentials' | 'domain' | null>(() => {
-  if (!props.configured) return 'credentials'
-  if (!props.hasReceivingChannel) return 'domain'
-  return null
-})
 </script>
 
 <template>
@@ -39,14 +27,9 @@ const guide = computed<'credentials' | 'domain' | null>(() => {
       <button type="button" class="link" @click="emit('configure')">凭据设置</button>
     </header>
 
-    <div v-if="guide === 'credentials'" class="guide" role="status" data-testid="guide-credentials">
+    <div v-if="!configured" class="guide" role="status" data-testid="guide-credentials">
       <span>还没有配置 API Key，收件不会开始。</span>
       <button type="button" class="action" @click="emit('configure')">去配置</button>
-    </div>
-
-    <div v-else-if="guide === 'domain'" class="guide" role="status" data-testid="guide-domain">
-      <span>还没有可用的收件通道，来信无处可落。</span>
-      <button type="button" class="action" @click="emit('configure-domain')">去配置域名</button>
     </div>
 
     <div class="empty" data-testid="inbox-empty">

@@ -44,9 +44,14 @@ describe('API key probe', () => {
     expect(await codeOf(async () => failureOf(429, 'too many requests'))).toBe('RATE_LIMITED')
   })
 
-  it('maps 5xx and an unreachable network to NETWORK_ERROR, never to AUTH_INVALID', async () => {
-    expect(await codeOf(async () => failureOf(503, 'upstream down'))).toBe('NETWORK_ERROR')
+  it('maps 5xx to UNKNOWN_ERROR so the server never reads as a bad key or a bad network', async () => {
+    // A 5xx is Resend's problem. Calling it NETWORK_ERROR would send the user
+    // to check their connection; calling it AUTH_INVALID would make them rotate
+    // a working key. UNKNOWN_ERROR asks for the log instead.
+    expect(await codeOf(async () => failureOf(503, 'upstream down'))).toBe('UNKNOWN_ERROR')
+  })
 
+  it('maps an unreachable network to NETWORK_ERROR, never to AUTH_INVALID', async () => {
     const offline: ProbeCall = async () => {
       const error = new Error('fetch failed')
       error.name = 'TypeError'
@@ -61,6 +66,13 @@ describe('API key probe', () => {
       throw error
     }
     expect(await codeOf(refused)).toBe('NETWORK_ERROR')
+  })
+
+  it('does not call an unlisted 4xx an authentication failure', async () => {
+    // §8 reserves AUTH_INVALID for 无效/被撤销. A 404/422 is a request problem,
+    // and reporting it as AUTH_INVALID would send the user to rotate a good key.
+    expect(await codeOf(async () => failureOf(404, 'not found'))).toBe('UNKNOWN_ERROR')
+    expect(await codeOf(async () => failureOf(422, 'unprocessable'))).toBe('UNKNOWN_ERROR')
   })
 
   it('passes the SDK error message through so the user sees Resend own words', () => {

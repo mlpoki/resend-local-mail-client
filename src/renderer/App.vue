@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import CredentialBanner from './components/CredentialBanner.vue'
 import InboxPane from './components/InboxPane.vue'
 import Onboarding from './pages/Onboarding.vue'
 import { useCredentials } from './stores/credentials'
@@ -7,22 +8,22 @@ import { useCredentials } from './stores/credentials'
 /**
  * Application root.
  *
- * A11 owns both branches: no usable credential → onboarding (with an explicit
- * way past it), any later launch → straight into the shell. The second branch
- * is how "still configured after a restart" is observed from the UI.
+ * A11 owns both branches: no usable credential → onboarding; any later launch →
+ * straight into the shell. The second branch is how "still configured after a
+ * restart" is observed from the UI.
+ *
+ * The credential form is never a hard gate. The spec requires "未配置时主界面不
+ * 阻塞", so the user can decline setup and work in the shell; the inbox then
+ * shows a guide bar instead of pretending there is no mail.
  */
 const credentials = useCredentials()
 
-/** Set when the user skips setup: they are in the app, without a key. */
+/** Set when the user declines setup: they are in the shell, without a key. */
 const skippedSetup = ref(false)
 
 const showOnboarding = computed(
   () => !credentials.loading.value && !credentials.configured.value && !skippedSetup.value,
 )
-
-// Until A11's domain work lands there is no reliable channel count, so this
-// stays `true` and the guide bar is driven by the credential state alone.
-const hasReceivingChannel = ref(true)
 
 function onConfigured(): void {
   skippedSetup.value = false
@@ -32,9 +33,8 @@ function onSkip(): void {
   skippedSetup.value = true
 }
 
+/** Re-opens the only credential surface this task builds. */
 function openCredentialSetup(): void {
-  // Re-showing onboarding is the only credential surface in this task; the
-  // dedicated settings page arrives with the domain work.
   skippedSetup.value = false
 }
 </script>
@@ -55,12 +55,10 @@ function openCredentialSetup(): void {
       </span>
     </header>
 
-    <InboxPane
-      :configured="credentials.configured.value"
-      :has-receiving-channel="hasReceivingChannel"
-      @configure="openCredentialSetup"
-      @configure-domain="openCredentialSetup"
-    />
+    <!-- Runtime invalidation: the Key was accepted once but is no longer usable. -->
+    <CredentialBanner />
+
+    <InboxPane :configured="credentials.configured.value" @configure="openCredentialSetup" />
   </main>
 </template>
 

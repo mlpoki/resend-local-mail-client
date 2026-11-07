@@ -30,16 +30,25 @@ export type ProbeCall = (apiKey: string) => Promise<ProbeOutcome>
  * Maps a failed Resend call to the user-visible error code from
  * `docs/v1-scope.md` §8.
  *
- * Resend answers a revoked or malformed key with `400 validation_error`, not
- * `401` (measured 2026-11-07 against `api.resend.com`), so 400 is treated as an
- * authentication failure here rather than a generic error.
+ * Two mappings are deliberately narrow, because guessing here produces
+ * confidently wrong advice:
+ *  - Resend answers a revoked or malformed key with `400 validation_error`
+ *    rather than `401` (measured 2026-11-07 against `api.resend.com`), so 400 is
+ *    treated as an authentication failure.
+ *  - A 5xx is the server's problem, not the key's and not the user's network, so
+ *    it must not read as either. It falls through to `UNKNOWN_ERROR`, whose copy
+ *    asks for the log rather than telling someone to rotate a working key.
  */
 export function mapProbeFailure(
   statusCode: number | null | undefined,
   message: string | null | undefined,
 ): AppErrorException {
-  const detail = message !== undefined && message !== null && message.length > 0 ? message : 'Resend rejected the API key'
+  const detail =
+    message !== undefined && message !== null && message.length > 0
+      ? message
+      : 'Resend rejected the API key'
   const code = statusCode ?? undefined
+
   if (code === 401 || code === 400) {
     return new AppErrorException('AUTH_INVALID', detail)
   }
@@ -49,10 +58,12 @@ export function mapProbeFailure(
   if (code === 429) {
     return new AppErrorException('RATE_LIMITED', detail)
   }
-  if (code === undefined || code >= 500) {
-    return new AppErrorException('NETWORK_ERROR', detail)
+  // Unlisted 4xx are request problems, not credential problems. Reporting them
+  // as AUTH_INVALID would make the user rotate a key that was never at fault.
+  if (code !== undefined && code >= 400 && code < 500) {
+    return new AppErrorException('UNKNOWN_ERROR', detail)
   }
-  return new AppErrorException('AUTH_INVALID', detail)
+  return new AppErrorException('UNKNOWN_ERROR', detail)
 }
 
 /** True for failures that are about the network, not about the key. */
@@ -65,7 +76,8 @@ function isTransportFailure(error: unknown): boolean {
     code === 'ECONNREFUSED' ||
     code === 'ENOTFOUND' ||
     code === 'ETIMEDOUT' ||
-    code === 'ECONNRESET'
+    code === 'ECONNRESET' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT'
   )
 }
 

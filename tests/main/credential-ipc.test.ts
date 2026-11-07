@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppErrorException, type AppErrorCode } from '../../src/shared/errors'
-import { createCredentialStore, type CredentialProtector } from '../../src/main/credentials'
+import { createCredentialStore } from '../../src/main/credentials'
+import { createFakeProtector } from './fake-protector'
 import { createCredentialHandlers, type ApiKeyProbe } from '../../src/main/ipc/credential'
 import { createIpcRouter } from '../../src/main/ipc/registry'
 import type { LogFields, Logger } from '../../src/main/log'
@@ -16,16 +17,6 @@ function makeFilePath(): string {
   const directory = mkdtempSync(join(tmpdir(), 'resend-credential-ipc-'))
   createdDirectories.push(directory)
   return join(directory, 'credentials.bin')
-}
-
-function fakeProtector(): CredentialProtector {
-  return {
-    isAvailable: () => true,
-    encrypt: async (plain) =>
-      Buffer.from([...Buffer.from(plain, 'utf8')].map((byte) => byte ^ 0x27)),
-    decrypt: async (encrypted) =>
-      Buffer.from([...encrypted].map((byte) => byte ^ 0x27)).toString('utf8'),
-  }
 }
 
 function recordingLogger(): { logger: Logger; records: LogFields[] } {
@@ -58,7 +49,7 @@ interface Harness {
 
 function harness(outcome: 'ok' | AppErrorCode = 'ok'): Harness {
   const file = makeFilePath()
-  const store = createCredentialStore({ file, protector: fakeProtector() })
+  const store = createCredentialStore({ file, protector: createFakeProtector() })
   const probe = fakeProbe(outcome)
   const { logger, records } = recordingLogger()
   const route = createIpcRouter(createCredentialHandlers({ store, probe }), logger)
@@ -103,7 +94,7 @@ describe('credential.set', () => {
 
   it('keeps the previous key when a replacement fails verification', async () => {
     const file = makeFilePath()
-    const store = createCredentialStore({ file, protector: fakeProtector() })
+    const store = createCredentialStore({ file, protector: createFakeProtector() })
     await store.save('re_PREVIOUS_KEY_0123456789')
 
     const probe = fakeProbe('AUTH_INVALID')
@@ -137,7 +128,7 @@ describe('credential.set', () => {
     const file = makeFilePath()
     const store = createCredentialStore({
       file,
-      protector: { ...fakeProtector(), isAvailable: () => false },
+      protector: createFakeProtector({ available: false }),
     })
     const { logger } = recordingLogger()
     const route = createIpcRouter(createCredentialHandlers({ store, probe: fakeProbe() }), logger)

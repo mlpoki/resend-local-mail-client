@@ -41,7 +41,7 @@ describe('safeStorage adapter', () => {
 
     expect(await protector.isAvailable()).toBe(true)
     const blob = await protector.encrypt('re_TEST')
-    expect(await protector.decrypt(blob)).toBe('re_TEST')
+    expect(await protector.decrypt(blob)).toEqual({ plaintext: 're_TEST', shouldReEncrypt: false })
 
     expect(safeStorage.calls).toEqual([
       'isAsyncEncryptionAvailable',
@@ -92,5 +92,24 @@ describe('safeStorage adapter', () => {
 
     expect(syncEncrypt).not.toHaveBeenCalled()
     expect(syncDecrypt).not.toHaveBeenCalled()
+  })
+
+  it('reports a rotated OS key so the caller can re-encrypt the stored blob', async () => {
+    // Electron sets `shouldReEncrypt` when the blob was sealed under an older
+    // OS key. Ignoring it means the next launch may not be able to open the
+    // file at all, so the flag has to survive the adapter.
+    const protector = createSafeStorageProtector({
+      ...fakeSafeStorage(),
+      decryptStringAsync: async () => ({ result: 're_TEST', shouldReEncrypt: true }),
+    })
+
+    const decrypted = await protector.decrypt(Buffer.from('enc:re_TEST'))
+    expect(decrypted).toEqual({ plaintext: 're_TEST', shouldReEncrypt: true })
+  })
+
+  it('defaults shouldReEncrypt to false when the platform omits it', async () => {
+    const protector = createSafeStorageProtector(fakeSafeStorage())
+    const decrypted = await protector.decrypt(Buffer.from('enc:re_TEST'))
+    expect(decrypted).toEqual({ plaintext: 're_TEST', shouldReEncrypt: false })
   })
 })

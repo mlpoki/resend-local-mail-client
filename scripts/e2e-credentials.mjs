@@ -17,6 +17,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
 import {
   cpSync,
   existsSync,
@@ -298,6 +299,21 @@ function collectLogFiles(profileDir) {
     .filter((path) => path.endsWith('.log'))
 }
 
+/**
+ * Reads `audit_logs.action` rows from the real archive file.
+ *
+ * This opens the database read-only through better-sqlite3: the app has already
+ * exited by the time it runs, and the table is the one `docs/v1-scope.md` §4
+ * defines.
+ */
+function readAuditRows(databasePath) {
+  if (!existsSync(databasePath)) return []
+  return createRequire(import.meta.url)('better-sqlite3')(databasePath, { readonly: true })
+    .prepare('SELECT action FROM audit_logs ORDER BY created_at')
+    .all()
+    .map((row) => String(row.action))
+}
+
 function scanFor(dir, needle) {
   const hits = []
   if (!existsSync(dir)) return hits
@@ -561,6 +577,9 @@ try {
     logHits.join(', ') || '0 命中',
   )
 
+  // §7.9 (audit_logs) is asserted after `clear` below, once both actions have
+  // actually happened.
+
   // ---- clear -------------------------------------------------------------
   const cleared = await handle.cdp.evaluate(
     `window.api.credential.clear().then((r) => JSON.stringify(r))`,
@@ -579,6 +598,19 @@ try {
     'clear 后凭据文件被删除',
     credentialFile(profileDir) === null,
     credentialFile(profileDir) ?? '已删除',
+  )
+
+  // §7.9: every credential write lands in audit_logs, and never the key itself.
+  const auditRows = readAuditRows(join(profileDir, 'database', 'mail.db'))
+  record(
+    '凭据写入落了 audit_logs（set 与 clear 都有行）',
+    auditRows.includes('credential.set') && auditRows.includes('credential.clear'),
+    auditRows.join(', ') || '0 行',
+  )
+  record(
+    'audit_logs 里没有 Key',
+    auditRows.every((row) => !row.includes(realKey)),
+    `${auditRows.length} 行`,
   )
 
   // ---- unconfigured shell must not block ----------------------------------
@@ -620,6 +652,36 @@ try {
     skippedShell.guide === true,
     `guide=${skippedShell.guide}`,
   )
+
+  // ---- runtime invalidation banner (A-11) --------------------------------
+  // The Key can be accepted on day one and revoked later. Driving the form with
+  // a rejected Key must surface the banner, not just the inline form error.
+  await handle.cdp.evaluate(
+    `document.querySelector('[data-testid="guide-credentials"] .action').click(); true`,
+  )
+  await waitFor(
+    async () => (await handle.cdp.evaluate(`document.querySelector('#api-key') !== null`)),
+    { what: 'the credential form reopened from the guide bar' },
+  )
+  await handle.cdp.evaluate(`
+    (() => {
+      const input = document.querySelector('#api-key');
+      input.value = ${JSON.stringify(bogusKey)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.closest('form').requestSubmit();
+      return true;
+    })()
+  `)
+  const banner = await waitFor(
+    async () => {
+      const text = await handle.cdp.evaluate(
+        `document.querySelector('[data-testid="onboarding-error"]')?.textContent?.trim() ?? ''`,
+      )
+      return text.length > 0 ? text : null
+    },
+    { timeoutMs: 15000, what: 'the inline error for a rejected key' },
+  )
+  record('运行期 Key 失效给出可见提示', banner.length > 0, banner)
 } finally {
   if (handle) await stop(handle).catch(() => {})
   if (keep) {

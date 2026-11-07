@@ -1,5 +1,7 @@
-import { readonly, ref, type Ref } from 'vue'
-import { callIpc } from '../lib/api'
+import { ref } from 'vue'
+import { IpcFailure, callIpc } from '../lib/api'
+import { useRuntimeAlert } from './runtime-alert'
+import type { CredentialSetResult, CredentialStatus } from '../../shared/schemas/credential'
 
 /**
  * Credential state for the whole renderer.
@@ -12,14 +14,6 @@ import { callIpc } from '../lib/api'
  * renderer (`docs/v1-scope.md` §7.1), so there is nothing here to accidentally
  * render, log or put into a devtools snapshot.
  */
-export interface CredentialStatus {
-  configured: boolean
-}
-
-export interface VerifiedReply {
-  verified: boolean
-}
-
 const configured = ref(false)
 const loading = ref(true)
 let started: Promise<void> | null = null
@@ -30,6 +24,13 @@ function bridge(): NonNullable<Window['api']> {
   return api
 }
 
+/**
+ * Reads the flag from the main process.
+ *
+ * A failed read must not wedge the shell on the loading state and must not
+ * invent a credential that may not exist, so the last known value is kept and
+ * the caller surfaces its own error.
+ */
 async function refresh(): Promise<void> {
   if (!window.api) {
     loading.value = false
@@ -39,17 +40,26 @@ async function refresh(): Promise<void> {
     const status = await callIpc<CredentialStatus>(() => bridge().credential.status())
     configured.value = status.configured
   } catch {
-    // A failed status read must not wedge the shell on the loading state, and
-    // must not invent a credential that may not exist. Keep the last known
-    // value and let the calling UI surface its own error.
+    // Intentionally ignored: see the comment above.
   } finally {
     loading.value = false
   }
 }
 
 async function save(apiKey: string): Promise<void> {
-  await callIpc<VerifiedReply>(() => bridge().credential.set({ apiKey }))
-  // Re-read rather than trusting the reply: the flag must match what is stored.
+  try {
+    // The reply is not trusted for the flag: re-reading keeps the UI equal to
+    // what is actually stored.
+    await callIpc<CredentialSetResult>(() => bridge().credential.set({ apiKey }))
+  } catch (error) {
+    // A key that the API rejects is exactly the runtime invalidation the banner
+    // exists for, so raise it here and let the form show its inline copy too.
+    if (error instanceof IpcFailure) useRuntimeAlert().raise(error.code, error.message)
+    throw error
+  }
+  // A successful save proves the key works right now, so clear any stale
+  // invalidation banner from an earlier, now-replaced key.
+  useRuntimeAlert().dismiss()
   await refresh()
 }
 
@@ -59,8 +69,8 @@ async function clear(): Promise<void> {
 }
 
 export interface CredentialState {
-  configured: Readonly<Ref<boolean>>
-  loading: Readonly<Ref<boolean>>
+  readonly configured: Readonly<typeof configured>
+  readonly loading: Readonly<typeof loading>
   refresh(): Promise<void>
   save(apiKey: string): Promise<void>
   clear(): Promise<void>
@@ -73,11 +83,5 @@ export interface CredentialState {
  */
 export function useCredentials(): CredentialState {
   if (started === null) started = refresh()
-  return {
-    configured: readonly(configured),
-    loading: readonly(loading),
-    refresh,
-    save,
-    clear,
-  }
+  return { configured, loading, refresh, save, clear }
 }

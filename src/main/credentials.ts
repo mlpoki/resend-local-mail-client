@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { AppErrorException } from '../shared/errors'
+import type { CredentialStatus } from '../shared/schemas/credential'
 
 /**
  * API key storage for the main process.
@@ -25,6 +26,17 @@ import { AppErrorException } from '../shared/errors'
  * through `encryptStringAsync` still decrypted after `app.exit()`.
  */
 
+/** Result of opening a stored payload. */
+export interface DecryptedCredential {
+  plaintext: string
+  /**
+   * True when the OS key that sealed this blob has been rotated or superseded.
+   * Electron exposes this so the caller can re-seal the data; ignoring it can
+   * leave a file no later launch is able to open.
+   */
+  shouldReEncrypt: boolean
+}
+
 /** Narrow slice of Electron's `safeStorage` that this module needs. */
 export interface CredentialProtector {
   /** True when the OS key store is usable on this machine right now. */
@@ -32,11 +44,7 @@ export interface CredentialProtector {
   /** Encrypts with OS-level protection (Windows: DPAPI). */
   encrypt(plaintext: string): Promise<Buffer>
   /** Decrypts a payload produced by {@link encrypt} on this machine. */
-  decrypt(payload: Buffer): Promise<string>
-}
-
-export interface CredentialStatus {
-  configured: boolean
+  decrypt(payload: Buffer): Promise<DecryptedCredential>
 }
 
 export interface CredentialStore {
@@ -121,15 +129,37 @@ export function createCredentialStore(options: CredentialStoreOptions): Credenti
   }
 
   async function read(): Promise<string | null> {
+    const opened = await openStored()
+    return opened === null ? null : opened.plaintext
+  }
+
+  /**
+   * Opens the stored blob and, when the OS key that sealed it has been rotated,
+   * re-seals it in place. Skipping the re-seal is how a credential silently
+   * becomes unreadable on a later launch.
+   */
+  async function openStored(): Promise<DecryptedCredential | null> {
     const payload = readCiphertext()
     if (payload === null) return null
+    let opened: DecryptedCredential
     try {
-      const plaintext = await protector.decrypt(payload)
-      return plaintext.length > 0 ? plaintext : null
+      opened = await protector.decrypt(payload)
     } catch {
       // Ciphertext bound to another Windows user (implementation spec,
       // unresolved item 4) reads as "not configured" rather than crashing.
       return null
+    }
+    if (opened.plaintext.length === 0) return null
+    if (opened.shouldReEncrypt) await reseal(opened.plaintext)
+    return opened
+  }
+
+  /** Best-effort re-encryption; a failure here must not lose the key. */
+  async function reseal(plaintext: string): Promise<void> {
+    try {
+      await write(plaintext)
+    } catch {
+      // The existing blob still opens for now; the next decrypt will try again.
     }
   }
 
@@ -137,17 +167,14 @@ export function createCredentialStore(options: CredentialStoreOptions): Credenti
     return { configured: (await read()) !== null }
   }
 
-  async function save(apiKey: string): Promise<void> {
-    if (!(await protector.isAvailable())) {
-      // No plaintext fallback: the whole point of the invariant is that an
-      // unprotected copy never exists, even briefly.
-      throw unavailable('OS key protection is unavailable, refusing to store the API key')
-    }
-    if (apiKey.length === 0) {
-      throw new AppErrorException('INVALID_ARGUMENT', 'API key must not be empty')
-    }
-
-    const ciphertext = await protector.encrypt(apiKey)
+  /**
+   * Encrypts and atomically replaces the envelope on disk.
+   *
+   * Used by both `save` and the re-seal path: a rotated OS key must be written
+   * through exactly the same guarded route as a fresh credential.
+   */
+  async function write(plaintext: string): Promise<void> {
+    const ciphertext = await protector.encrypt(plaintext)
     const envelope: Envelope = {
       marker: ENVELOPE_MARKER,
       version: ENVELOPE_VERSION,
@@ -158,7 +185,7 @@ export function createCredentialStore(options: CredentialStoreOptions): Credenti
 
     // Guard the invariant at the point where it could break: a protector that
     // hands back the plaintext (or its base64) must not reach the disk.
-    if (containsSecret(serialized, apiKey)) {
+    if (containsSecret(serialized, plaintext)) {
       throw unavailable('OS key protection returned an unencrypted payload')
     }
 
@@ -175,6 +202,15 @@ export function createCredentialStore(options: CredentialStoreOptions): Credenti
         `Could not write the credential file: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
+  }
+
+  async function save(apiKey: string): Promise<void> {
+    if (!(await protector.isAvailable())) {
+      // No plaintext fallback: the whole point of the invariant is that an
+      // unprotected copy never exists, even briefly.
+      throw unavailable('OS key protection is unavailable, refusing to store the API key')
+    }
+    await write(apiKey)
   }
 
   function clear(): void {
@@ -222,16 +258,9 @@ export function createSafeStorageProtector(safeStorage: SafeStorageLike): Creden
     encrypt: (plaintext) => safeStorage.encryptStringAsync(plaintext),
     decrypt: async (payload) => {
       const decrypted = await safeStorage.decryptStringAsync(payload)
-      return decrypted.result
+      // Carried through on purpose: the store re-seals a rotated blob. Dropping
+      // this flag is how a credential becomes unreadable on a later launch.
+      return { plaintext: decrypted.result, shouldReEncrypt: decrypted.shouldReEncrypt === true }
     },
   }
-}
-
-/**
- * A stable, non-reversible fingerprint of a configured key, for log lines that
- * want to say "which key" without carrying the key. Not a security primitive:
- * it exists so a support log can correlate rotations.
- */
-export function credentialFingerprint(apiKey: string): string {
-  return createHash('sha256').update(apiKey, 'utf8').digest('hex').slice(0, 12)
 }
