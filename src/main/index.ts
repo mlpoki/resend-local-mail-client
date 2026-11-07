@@ -101,6 +101,11 @@ if (hasLock) {
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createMainWindow()
     })
+  }).catch((error: unknown) => {
+    // No archive means no app: without a window the process would linger as a
+    // silent zombie. The failure is already logged; exit so the user sees it.
+    logger.error({ module: 'app', operation: 'startup', error })
+    app.exit(1)
   })
 
   app.on('window-all-closed', () => {
