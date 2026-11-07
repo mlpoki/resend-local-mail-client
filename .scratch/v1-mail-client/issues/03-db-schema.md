@@ -27,3 +27,15 @@
 - 门禁：`pnpm typecheck`、`pnpm test`（53 个用例）、`pnpm build` 全绿；构建产物里 `better-sqlite3` 保持为运行时 `require`，没有被 bundle 进去。
 - 一处测试自纠：FTS 断言最初直接 `SELECT subject FROM email_fts`。`content=` 外部内容表会从 `received_emails` 读列值，所以即使索引是旧的也会回显新值——这个断言等于没测。改成按 `rowid` 关联回 `received_emails` 取 `id`，并补了一个负面对照（`DROP TRIGGER received_emails_au` 后必须观察不到新词），确认断言真的能发现触发器缺失。
 - 说明：`search_text` 的取值规则（`text_body`，否则 HTML 去标签）属于入库流程（6.2 / A-08 之后），本票只保证它被索引，不负责计算。
+
+### 2026-11-07 评审修复（`a02d4ea`）
+
+两条轴（Standards / Spec）评审都指向同一类问题：**有几条断言在没有实现的情况下也能通过**。逐项复现后修复：
+
+- **DELETE 断言是空的（最严重）。** `email_fts` 是 `content=` 外部内容表，原来的 helper 把 `email_fts` join 回 `received_emails`，已删除的行因此从结果里消失——即使 `received_emails_ad` 整个删掉也照样通过。实测确认：删掉 AD 触发器后 join 形态返回 `[]`。改为直接读索引的 `rowid`，并新增负面对照（删掉 AD 触发器后必须仍能查到残留 rowid），已用变异测试验证。
+- **索引/触发器名单用了 `arrayContaining`。** 新增一个索引、调换索引列顺序、漏掉 `DESC` 都能通过。改为精确集合比对，并新增 `PRAGMA index_xinfo` 断言每个索引的列与 `DESC`；三种变异逐一验证都能失败。
+- **tokenizer 没被固定。** 原测试用的搜索词在 `unicode61` 下行为相同，换掉 tokenizer 仍然全绿。补了子串断言（`nvoi` / `tach`，`unicode61` 下不命中），变异为 `unicode61` 后失败。
+- **FTS5 可用性只是推断。** A-05 要求「前置校验 FTS5 可用」，原来只比了 `sqlite_version()`；FTS5 是编译期开关，版本够也可能没编进去。新增 `assertFtsAvailable`：在临时表上用 trigram 实际建表并命中一次，用完即删，不留痕迹。
+- 结构清理：迁移注册表从 `0001_baseline.ts` 移到 `migrations/index.ts`，后续迁移不必再改基线文件；删掉没人用的 `now` 注入与 `SCHEMA_META_DDL` 再导出；版本三元组改为具名类型；测试的临时库夹具抽到 `tests/db/temporary-database.ts` 去重；`openArchive` 的注释不再承诺调用点其实没接住的「致命抛出」。
+- 未采纳的一条：Standards 轴指出本票把 A-05 与 A-06 合在一次提交里，超出 §0「一个任务 = 一次提交」的约定。已拆成三个提交（`a3594b8` 实现、`368e858` 启动失败处理、`a02d4ea` 评审修复），但功能上仍是一个不可分割的交付物——schema 与连接框架分开提交没有独立价值，故就此说明而不强行拆分。
+- 复验：三处变异（tokenizer / 删 AD / 索引列）都能让测试失败；`pnpm typecheck`、`pnpm test`（57 个用例）、`pnpm build` 全绿；Electron ABI 150 下 pragma、trigram 子串、增改删与重开幂等全部一致。
