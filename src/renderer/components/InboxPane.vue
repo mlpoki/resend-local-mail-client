@@ -32,7 +32,18 @@ const emptyTitle = computed(() => inboxEmptyTitle(props.configured, props.receiv
 </script>
 
 <template>
-  <section class="inbox" aria-labelledby="inbox-title">
+  <!--
+    `data-receiving` exposes the same three-state value the guide is derived
+    from. It is here for the same reason `data-configured` exists on the masthead:
+    the difference between "no channel" and "not known yet" is a real user-facing
+    distinction, and a test that cannot see it cannot prove the inbox decides on
+    startup rather than only after the domain page was opened.
+  -->
+  <section
+    class="inbox"
+    aria-labelledby="inbox-title"
+    :data-receiving="receiving === null ? 'unknown' : String(receiving)"
+  >
     <header class="head">
       <h2 id="inbox-title">收件箱</h2>
       <button type="button" class="link" @click="emit('configure')">凭据设置</button>
@@ -55,7 +66,7 @@ const emptyTitle = computed(() => inboxEmptyTitle(props.configured, props.receiv
       role="status"
       data-testid="guide-receiving"
     >
-      <span>还没有可收件的域名。收件需要一个已开启 Receiving 的域名和它的 MX 记录。</span>
+      <span>还没有可用的收件通道。需要一个已开启 Receiving 的域名，并加上它要求的 MX 记录。</span>
       <button type="button" class="action" @click="emit('open-domains')">去配置域名</button>
     </div>
 

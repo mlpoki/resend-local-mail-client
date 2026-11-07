@@ -50,11 +50,6 @@ export interface DomainRepository {
   list(): Domain[]
   findById(id: string): Domain | null
   findByResendId(resendDomainId: string): Domain | null
-  /**
-   * The raw Resend status recorded for a domain, or `null` when this process has
-   * not seen one for it yet.
-   */
-  rawStatusOf(resendDomainId: string): string | null
 }
 
 /** Parses a snapshot column. A malformed value reads as "no data", never a crash. */
@@ -86,8 +81,12 @@ function toDomain(row: DomainRow): Domain {
     resendDomainId: row.resend_domain_id,
     name: row.domain_name,
     status: readStatus(row.status),
-    // Filled in by the repository from its own bookkeeping; the schema has no
-    // column for the raw string.
+    // §4 fixes this table's columns, so there is nowhere to store Resend's raw
+    // words or the region. They are filled in from the response that produced
+    // this row (see `createDomainRepository`'s cache) and are absent after a
+    // restart. A-10's "show Resend's own words" is satisfied by the *error*
+    // message on a failed call, which comes from the live response and does not
+    // depend on this.
     rawStatus: null,
     region: null,
     createdAt: row.created_at,
@@ -103,28 +102,31 @@ export function createDomainRepository(options: DomainRepositoryOptions): Domain
   const newId = options.newId ?? (() => randomUUID())
   const database = options.database
 
+
   /**
-   * The raw Resend status and region per Resend domain id.
+   * The last raw status and region seen per Resend domain id.
    *
-   * `docs/v1-scope.md` §4 gives `domains` a single `status` column holding the
-   * mapped enum, but A-10 requires the page to show **Resend's own words** when
-   * verification fails, and the region is shown next to the domain. Neither has a
-   * column, and adding one would mean a migration for two display strings.
+   * `docs/v1-scope.md` §4 fixes `domains`' columns, and A-06/ticket 03 assert that
+   * list exactly — so there is no column for these two display strings. They are
+   * cached in memory for the life of the process, refreshed on every upsert.
    *
-   * So they are carried in memory: written on every upsert, read only for
-   * display. After a restart they are absent, which the page treats as "no detail
-   * captured yet" rather than inventing a reason. That is an honest gap, and it
-   * closes on the next refresh.
+   * What this cache is *not*: durable. After a restart a row shows no raw status
+   * and no region until the next successful call. That limitation is preferred
+   * over widening a schema the repo has pinned, and it does not weaken A-10's
+   * requirement, because a failed verify shows Resend's message from the live
+   * response (`DomainService`/`verifyError`), not from this cache.
+   *
+   * `list()` prunes ids that are no longer rows so the cache cannot grow without
+   * bound over a long session.
    */
-  const rawStatuses = new Map<string, string>()
-  const regions = new Map<string, string | null>()
+  const lastSeen = new Map<string, { status: string; region: string | null }>()
 
   function decorate(domain: Domain): Domain {
-    const raw = rawStatuses.get(domain.resendDomainId)
+    const seen = lastSeen.get(domain.resendDomainId)
     return {
       ...domain,
-      rawStatus: raw === undefined ? null : raw,
-      region: regions.get(domain.resendDomainId) ?? null,
+      rawStatus: seen === undefined ? null : seen.status,
+      region: seen === undefined ? null : seen.region,
     }
   }
 
@@ -171,8 +173,10 @@ export function createDomainRepository(options: DomainRepositoryOptions): Domain
             timestamp,
             timestamp,
           )
-        rawStatuses.set(providerDomain.resendDomainId, providerDomain.status)
-        regions.set(providerDomain.resendDomainId, providerDomain.region)
+        lastSeen.set(providerDomain.resendDomainId, {
+          status: providerDomain.status,
+          region: providerDomain.region,
+        })
         const row = database.prepare('SELECT * FROM domains WHERE id = ?').get(id) as
           | DomainRow
           | undefined
@@ -198,8 +202,10 @@ export function createDomainRepository(options: DomainRepositoryOptions): Domain
           timestamp,
           providerDomain.resendDomainId,
         )
-      rawStatuses.set(providerDomain.resendDomainId, providerDomain.status)
-      regions.set(providerDomain.resendDomainId, providerDomain.region)
+      lastSeen.set(providerDomain.resendDomainId, {
+        status: providerDomain.status,
+        region: providerDomain.region,
+      })
       const updated = readRowByResendId(providerDomain.resendDomainId)
       if (updated === undefined) throw new Error('the domain row vanished after update')
       return decorate(toDomain(updated))
@@ -209,6 +215,8 @@ export function createDomainRepository(options: DomainRepositoryOptions): Domain
       const rows = database
         .prepare('SELECT * FROM domains ORDER BY domain_name ASC')
         .all() as DomainRow[]
+      const live = new Set(rows.map((row) => row.resend_domain_id))
+      for (const id of lastSeen.keys()) if (!live.has(id)) lastSeen.delete(id)
       return rows.map((row) => decorate(toDomain(row)))
     },
 
@@ -222,10 +230,6 @@ export function createDomainRepository(options: DomainRepositoryOptions): Domain
     findByResendId(resendDomainId) {
       const row = readRowByResendId(resendDomainId)
       return row === undefined ? null : decorate(toDomain(row))
-    },
-
-    rawStatusOf(resendDomainId) {
-      return rawStatuses.get(resendDomainId) ?? null
     },
   }
 }

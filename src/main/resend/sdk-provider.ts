@@ -37,10 +37,17 @@ export interface SdkProviderOptions {
   apiKey: string
   /** Overrides {@link DEFAULT_DOMAIN_TIMEOUT_MS}; tests use a small value. */
   timeoutMs?: number
-  /** Injectable transport, so the contract suite runs without the network. */
-  fetch?: typeof fetch
-  /** Injected clock for `createdAt`-free decisions in tests. Unused elsewhere. */
-  now?: () => Date
+  /**
+   * Overrides the API origin.
+   *
+   * The SDK reads this at construction, which makes it the honest seam for a
+   * test: the contract suite points the *real* client at a local HTTP server and
+   * therefore exercises real request building, real response parsing and real
+   * abort handling. Swapping `globalThis.fetch` (the first attempt) would have
+   * been a test-only branch in production code, and two concurrent calls could
+   * have overwritten each other's transport.
+   */
+  baseUrl?: string
 }
 
 /**
@@ -121,19 +128,13 @@ function toProviderDomain(domain: SdkDomainLike): ProviderDomain {
 
 export function createSdkProvider(options: SdkProviderOptions): DomainProvider {
   const timeoutMs = options.timeoutMs ?? DEFAULT_DOMAIN_TIMEOUT_MS
-  const baseUrl = process.env['RESEND_BASE_URL']
+  const baseUrl = options.baseUrl ?? process.env['RESEND_BASE_URL']
   const client = new Resend(options.apiKey, baseUrl !== undefined ? { baseUrl } : {})
-  // The SDK calls the global `fetch`. Installing the injected transport through
-  // the closure keeps the app's production path untouched while letting the
-  // contract suite point the real SDK at a local stub.
-  const fetchImpl = options.fetch
-  const originalFetch = globalThis.fetch
 
   /** Runs one SDK call under a bound, mapping a timeout to `NETWORK_ERROR`. */
   async function bounded<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
-    const restore = installFetch()
     try {
       return await Promise.race([
         run(controller.signal),
@@ -154,22 +155,6 @@ export function createSdkProvider(options: SdkProviderOptions): DomainProvider {
       ])
     } finally {
       if (timer !== undefined) clearTimeout(timer)
-      restore()
-    }
-  }
-
-  /**
-   * Swaps the global `fetch` for the injected one, returning a restore function.
-   *
-   * The SDK captures nothing at construction, so this is the only seam that lets
-   * the *real* client be driven by a stub. In production `fetchImpl` is
-   * undefined and this is a no-op.
-   */
-  function installFetch(): () => void {
-    if (fetchImpl === undefined) return () => {}
-    globalThis.fetch = fetchImpl
-    return () => {
-      globalThis.fetch = originalFetch
     }
   }
 

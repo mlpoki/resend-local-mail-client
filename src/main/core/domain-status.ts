@@ -64,23 +64,19 @@ export function mapRecordStatus(raw: string | null | undefined): RecordStatus {
 }
 
 /**
- * Reads one `capabilities.*` flag.
- *
- * A-09 forbids deriving send/receive usability from "is the inbox list empty"
- * or from any other side channel, so this is the only source. An absent or
- * unrecognised value means "not enabled": a capability that was not observed is
- * not a capability the app may rely on.
- */
-export function readCapability(raw: string | null | undefined): boolean {
-  return raw === 'enabled'
-}
-
-/**
  * Derives the `domains.purpose` column from the two capability flags.
  *
- * `purpose` is `NOT NULL` with a three-value CHECK, so "both off" still has to
- * pick one; Resend's default is a sending domain, and `canSend`/`canReceive`
- * remain the authoritative usability flags for everything downstream.
+ * **This projection is lossy, and deliberately so.** §4 constrains `purpose` to
+ * `('sending','receiving','both')` — three values for four states. A domain with
+ * both capabilities disabled has no honest value available, and the column is
+ * `NOT NULL`, so `'sending'` is the fallback: it is Resend's own intent for a new
+ * domain, and the state is rare in practice (a create always enables sending,
+ * measured 2026-11-07).
+ *
+ * Consequence for readers: `purpose` is a *summary*, never the source of truth.
+ * Anything that needs to know whether a domain can actually send or receive must
+ * read `can_send` / `can_receive`, which are mapped straight from
+ * `capabilities.*` (A-09) and can express all four states.
  */
 export function purposeOf(canSend: boolean, canReceive: boolean): 'sending' | 'receiving' | 'both' {
   if (canSend && canReceive) return 'both'

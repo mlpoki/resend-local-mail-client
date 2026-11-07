@@ -149,7 +149,7 @@ async function providerFromStore(store: CredentialStore): Promise<DomainProvider
   if (apiKey === null || apiKey.length === 0) {
     throw new AppErrorException(
       'AUTH_INVALID',
-      'No API key is configured. Add one in the credential settings.',
+      '还没有配置 API Key，请先在凭据设置里填写。',
     )
   }
   return createSdkProvider({ apiKey })

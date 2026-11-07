@@ -5,7 +5,6 @@ import { useDomains } from '../stores/domains'
 import {
   deleteConfirmationText,
   describeStatus,
-  isDeleteConfirmationRequired,
   receivingNotice,
   recordRowsOf,
   statusTone,
@@ -28,8 +27,10 @@ import type { Domain } from '../../shared/schemas/domain-types'
  *  2. **A receiving-disabled domain says so loudly.** It must never be presented
  *     as "you have a channel, there is just no mail" — that is the failure mode
  *     `docs/v1-scope.md` §9 and A-10 both call out.
- *  3. **A destructive action asks twice.** `delete` is the only one today, and the
- *     confirmation names the consequence.
+ *  3. **A destructive action asks twice.** `delete` is the only one today: its
+ *     button opens a confirmation panel that names the consequence, and the
+ *     panel's own confirm button is deliberately disabled until the removal
+ *     channel exists (`docs/v1-scope.md` §5 has no `domain.remove`).
  */
 const emit = defineEmits<{
   (event: 'configure-credentials'): void
@@ -57,12 +58,9 @@ async function submitCreate(): Promise<void> {
   creating.value = false
   if (outcome.ok) {
     domainName.value = ''
-    // Open the new domain so the DNS rows it just returned are on screen — this
-    // is what "创建域名后立刻出现 DNS 行" means in practice.
-    const created = store.domains.value.find(
-      (domain) => domain.name === candidate.toLowerCase(),
-    )
-    expandedId.value = created?.id ?? null
+    // Open the domain the store just returned, so the DNS rows it came with are
+    // on screen — this is what "创建域名后立刻出现 DNS 行" means in practice.
+    expandedId.value = outcome.domain?.id ?? null
   }
 }
 
@@ -82,7 +80,6 @@ function toggle(domain: Domain): void {
  * rather than a browser `confirm()` the renderer cannot style or test.
  */
 function requestDelete(domain: Domain): void {
-  if (!isDeleteConfirmationRequired('delete')) return
   pendingDelete.value = domain
 }
 
@@ -197,12 +194,12 @@ function cancelDelete(): void {
 
         <!-- Verification failure: Resend's own words, verbatim. -->
         <p
-          v-if="store.verifyError.value !== null && store.verifyingId.value === null && expandedId === domain.id"
+          v-if="store.verifyErrorFor(domain.id) !== null"
           class="error"
           role="alert"
           data-testid="verify-error"
         >
-          {{ store.verifyError.value }}
+          {{ store.verifyErrorFor(domain.id) }}
         </p>
 
         <!-- Receiving off: explain and point at Resend; never "no mail". -->

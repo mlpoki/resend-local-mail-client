@@ -22,10 +22,12 @@
  * Usage: pnpm smoke [--only=domain]
  */
 
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createSdkProvider } from '../src/main/resend/sdk-provider'
 import { mapDomainStatus } from '../src/main/core/domain-status'
 import {
-  KNOWN_CHECKS,
   hasSecret,
   parseOnly,
   resolveApiKey,
@@ -73,11 +75,36 @@ async function checkSdk(apiKey: string): Promise<CheckResult> {
   }
 }
 
+/**
+ * The installed SDK version, read from its own manifest.
+ *
+ * A-12 requires the run to print the SDK version. A literal would keep printing
+ * `6.37.0` after an upgrade, which is the one moment the line matters.
+ */
+function installedSdkVersion(): string {
+  const manifestPath = join(
+    dirname(fileURLToPath(import.meta.url)),
+    '..',
+    'node_modules',
+    'resend',
+    'package.json',
+  )
+  try {
+    const manifest: unknown = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    const version = (manifest as { version?: unknown }).version
+    if (typeof version === 'string') return `resend@${version}`
+  } catch {
+    // Fall through to the declared dependency range.
+  }
+  return 'resend@unknown'
+}
+
 const apiKey = resolveApiKey()
 
 const outcome = await runChecks({
   argv: process.argv.slice(2),
   apiKey,
+  sdkVersion: installedSdkVersion(),
   checks: { domain: checkDomain, sdk: checkSdk },
 })
 
@@ -91,4 +118,3 @@ if (apiKey !== null && hasSecret(outcome.lines.join('\n'), apiKey)) {
 } else if (outcome.exitCode !== 0) {
   process.exitCode = outcome.exitCode
 }
-void KNOWN_CHECKS

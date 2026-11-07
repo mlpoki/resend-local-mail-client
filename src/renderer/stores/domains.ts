@@ -19,7 +19,9 @@ import type { Domain } from '../../shared/schemas/domain-types'
  */
 
 /** The outcome of an action, so a caller can react without catching. */
-export type ActionOutcome = { ok: true } | { ok: false }
+export type ActionOutcome =
+  | { ok: true; domain?: Domain }
+  | { ok: false }
 
 const domains = ref<Domain[]>([])
 const loading = ref(false)
@@ -27,7 +29,16 @@ const loading = ref(false)
 const loaded = ref(false)
 const error = ref<{ code: AppErrorCode; message: string } | null>(null)
 const createError = ref<string | null>(null)
+/**
+ * The failure from the last verify attempt, and *which* domain it belongs to.
+ *
+ * Both pieces are needed: a single global message would be shown next to whichever
+ * row happens to be expanded, which is how a failure on domain A appears to be a
+ * failure on domain B. `verifyError` alone is kept for callers that only need the
+ * text (the outcome type), `verifyErrorFor` is what the page renders next to.
+ */
 const verifyError = ref<string | null>(null)
+const verifyErrorDomain = ref<string | null>(null)
 const verifyingId = ref<string | null>(null)
 
 /**
@@ -95,7 +106,10 @@ async function create(domainName: string): Promise<ActionOutcome> {
   try {
     const created = await callIpc<Domain>(() => bridge().domain.create({ domainName }))
     upsert(created)
-    return { ok: true }
+    // Returning the domain saves the caller from searching the list by name —
+    // which would repeat the lower-casing the main process already did, and could
+    // match the wrong row when two names differ only by case in the input.
+    return { ok: true, domain: created }
   } catch (failure) {
     // A-10: show Resend's own words. `describeFailure` maps an error *code* to
     // copy, but a rejected domain name is a message only Resend can phrase, so
@@ -112,16 +126,18 @@ async function create(domainName: string): Promise<ActionOutcome> {
 /** Asks Resend to re-check DNS and stores the post-request state. */
 async function verify(id: string): Promise<ActionOutcome> {
   verifyError.value = null
+  verifyErrorDomain.value = null
   verifyingId.value = id
   try {
     const verified = await callIpc<Domain>(() => bridge().domain.verify({ id }))
     upsert(verified)
-    return { ok: true }
+    return { ok: true, domain: verified }
   } catch (failure) {
     verifyError.value =
       failure instanceof IpcFailure && failure.message.length > 0
         ? failure.message
         : describeFailure(failure)
+    verifyErrorDomain.value = id
     if (failure instanceof IpcFailure) useRuntimeAlert().raise(failure.code, failure.message)
     return { ok: false }
   } finally {
@@ -148,6 +164,8 @@ export interface DomainState {
   readonly error: Readonly<typeof error>
   readonly createError: Readonly<typeof createError>
   readonly verifyError: Readonly<typeof verifyError>
+  /** The message for one domain, or null when its last attempt succeeded. */
+  verifyErrorFor(id: string): string | null
   readonly verifyingId: Readonly<typeof verifyingId>
   readonly hasReceivingChannel: Readonly<typeof hasReceivingChannel>
   refresh(): Promise<void>
@@ -163,6 +181,7 @@ const state: DomainState = {
   error,
   createError,
   verifyError,
+  verifyErrorFor: (id: string) => (verifyErrorDomain.value === id ? verifyError.value : null),
   verifyingId,
   hasReceivingChannel,
   refresh,

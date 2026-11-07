@@ -4,8 +4,8 @@ import {
   mapDomainStatus,
   mapRecordStatus,
   purposeOf,
-  readCapability,
 } from '../../src/main/core/domain-status'
+import { createFakeProvider } from '../../src/main/resend/fake-provider'
 
 /**
  * The mapping between Resend's raw status strings and the internal
@@ -59,13 +59,40 @@ describe('domain status mapping', () => {
     expect(mapRecordStatus('weird')).toBe('unknown')
   })
 
-  it('reads capabilities without inferring them from anything else', () => {
+  it('reads capabilities without inferring them from anything else', async () => {
     // A-09: can_send / can_receive come from capabilities.sending /
-    // capabilities.receiving — never from whether a list happens to be empty.
-    expect(readCapability('enabled')).toBe(true)
-    expect(readCapability('disabled')).toBe(false)
-    expect(readCapability(undefined)).toBe(false)
-    expect(readCapability('something_else')).toBe(false)
+    // capabilities.receiving — never from whether a list happens to be empty or
+    // from the DNS records. Asserted through the provider, which is where the
+    // mapping actually happens (a standalone helper with no caller would prove
+    // nothing about the app).
+    const provider = createFakeProvider({
+      seed: [
+        // A domain with records, but neither capability enabled.
+        {
+          resendDomainId: 'rd-a',
+          name: 'a.test',
+          status: 'verified',
+          canSend: false,
+          canReceive: false,
+          records: [
+            { record: 'Receiving', type: 'MX', name: 'a', value: 'receive.example.test', priority: 10 },
+          ],
+        },
+        // A domain with no records that can still receive.
+        {
+          resendDomainId: 'rd-b',
+          name: 'b.test',
+          status: 'verified',
+          canSend: true,
+          canReceive: true,
+        },
+      ],
+    })
+    const [a, b] = await provider.listDomains()
+    expect(a?.canSend).toBe(false)
+    expect(a?.canReceive).toBe(false)
+    expect(b?.canSend).toBe(true)
+    expect(b?.canReceive).toBe(true)
   })
 
   it('derives purpose from the two capabilities', () => {

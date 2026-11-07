@@ -47,14 +47,14 @@ export function statusTone(status: DomainStatus): StatusTone {
 }
 
 /**
- * The status label, or Resend's own message when it gave one.
+ * The status label for the badge.
  *
- * A-10: "验证失败展示 Resend 原文". The detail is passed through untouched — the
- * app never paraphrases a DNS failure, because a wrong explanation sends the user
- * to fix the wrong record.
+ * Resend's own words are shown separately, next to the raw status value in the
+ * row's meta line (`rawStatus`), and a failed *verification* shows the API's
+ * message from the store — never a paraphrase, because a wrong explanation sends
+ * the user to fix the wrong record (A-10).
  */
-export function describeStatus(status: DomainStatus, detail?: string | null): string {
-  if (detail !== null && detail !== undefined && detail.trim().length > 0) return detail
+export function describeStatus(status: DomainStatus): string {
   return STATUS_LABELS[status]
 }
 
@@ -161,6 +161,10 @@ export type DomainAction = 'create' | 'verify' | 'delete'
  * example. Verification is idempotent (measured: calling it repeatedly while DNS
  * propagates is safe), so gating it would train the user to click through the
  * dialog that actually matters.
+ *
+ * Only `delete` is gated today. The rule is written as a predicate rather than
+ * inlined at the callsite so adding a risky action later is a change here, not a
+ * second `if` in the component.
  */
 export function isDeleteConfirmationRequired(action: DomainAction): boolean {
   return action === 'delete'

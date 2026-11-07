@@ -262,6 +262,10 @@ describe('renderer domain store · verify', () => {
 
     expect(outcome).toMatchObject({ ok: false })
     expect(state.verifyError.value).toContain('Domain not found')
+    // Scoped to the domain that failed, so the page cannot show it beside another
+    // row's expanded detail.
+    expect(state.verifyErrorFor('local-1')).toContain('Domain not found')
+    expect(state.verifyErrorFor('another-id')).toBeNull()
   })
 
   it('tracks which row is verifying, so only that button shows a spinner', async () => {

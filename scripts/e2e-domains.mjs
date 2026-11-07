@@ -63,8 +63,24 @@ async function waitForShell(cdp) {
   )
 }
 
-/** Sets the credential through the real channel; returns the parsed envelope. */
+/**
+ * Sets the credential through the real channel; returns the parsed envelope.
+ *
+ * A transport failure is not a verdict on the key: the SDK resolves an unreachable
+ * network as `NETWORK_ERROR` (measured, see ticket 04). Those are retried, so one
+ * dropped packet does not fail an otherwise healthy acceptance run. A genuinely
+ * rejected key costs one attempt.
+ */
 async function setCredential(cdp, key) {
+  let parsed = await setCredentialOnce(cdp, key)
+  for (let attempt = 0; attempt < 2 && parsed?.ok === false && parsed.error?.code === 'NETWORK_ERROR'; attempt += 1) {
+    await sleep(1200)
+    parsed = await setCredentialOnce(cdp, key)
+  }
+  return parsed
+}
+
+async function setCredentialOnce(cdp, key) {
   const raw = await cdp.evaluate(
     `(async () => JSON.stringify(await window.api.credential.set({ apiKey: ${JSON.stringify(key)} })))()`,
   )
@@ -337,6 +353,39 @@ try {
          receivingBar: document.querySelector('[data-testid="guide-receiving"]') !== null,
          empty: document.querySelector('[data-testid="inbox-empty"]')?.textContent ?? '',
        })`,
+    )
+
+    // The bar must be decided on startup, not only after visiting the domain
+    // page. A fresh launch exercises that: the list is loaded from a cold start
+    // and the inbox must already agree with it.
+    await handle.cdp.evaluate(`location.reload(); true`)
+    await sleep(1500)
+    const afterRestart = await waitFor(
+      async () => {
+        const state = await handle.cdp.evaluate(
+          `({
+             inbox: document.querySelector('#inbox-title') !== null,
+             receiving: document.querySelector('.inbox')?.getAttribute('data-receiving') ?? '',
+             receivingBar: document.querySelector('[data-testid="guide-receiving"]') !== null,
+           })`,
+        )
+        return state.inbox ? state : null
+      },
+      { what: 'the inbox after a reload', timeoutMs: 25000 },
+    )
+    // The distinguishing assertion: `unknown` means the list was never read at
+    // startup, and the bar could then never fire for a user who actually has no
+    // channel. Asserting `"false"`-vs-`"unknown"` cannot pass without the startup
+    // load, unlike asserting the bar's presence (false either way here).
+    record(
+      '冷启动即读域名列表（未进域名页就已判定通道状态）',
+      afterRestart.receiving === String(domainsCanReceive),
+      `data-receiving=${afterRestart.receiving || '(missing)'} 期望=${String(domainsCanReceive)}`,
+    )
+    record(
+      '冷启动后收件箱按通道状态决定是否显示提示',
+      afterRestart.receivingBar === !domainsCanReceive,
+      `bar=${String(afterRestart.receivingBar)}`,
     )
     record(
       '有可收件域名时不显示「没有收件通道」',

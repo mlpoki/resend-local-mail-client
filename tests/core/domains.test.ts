@@ -183,7 +183,7 @@ describe('domain service · create', () => {
     const provider = createFakeProvider({
       failNext: {
         statusCode: 403,
-        code: 'INVALID_ARGUMENT',
+        name: 'validation_error',
         message: 'The example.test domain has been registered already.',
       },
     })
@@ -204,7 +204,11 @@ describe('domain service · create', () => {
 
   it('does not store anything when the API rejects the name', async () => {
     const provider = createFakeProvider({
-      failNext: { statusCode: 422, message: 'The domain "nope" is invalid.' },
+      failNext: {
+        statusCode: 422,
+        name: 'validation_error',
+        message: 'The domain "nope" is invalid.',
+      },
     })
     const { service, repository } = makeService({ provider })
 

@@ -113,7 +113,7 @@ describe('domain IPC channels', () => {
     const provider = createFakeProvider({
       failNext: {
         statusCode: 422,
-        code: 'INVALID_ARGUMENT',
+        name: 'validation_error',
         message: 'The domain "nope" is invalid. Please try again.',
       },
     })

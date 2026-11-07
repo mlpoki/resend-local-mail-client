@@ -1,5 +1,5 @@
 import type { CredentialStore } from '../credentials'
-import { recordQuietly, type AuditEntry, type AuditWriter } from '../core/audit'
+import { auditAction as recordAudit, type AuditEntry, type AuditWriter } from '../core/audit'
 import type { Logger } from '../log'
 import type { ApiKeyProbe } from '../resend/api-key-probe'
 import type { CredentialSetInput, CredentialSetResult, CredentialStatus } from '../../shared/schemas/credential'
@@ -29,14 +29,7 @@ export function createCredentialHandlers(deps: CredentialHandlerDeps): IpcHandle
 
   /** Records the audit row, surfacing but not raising a write failure. */
   function auditAction(entry: AuditEntry): void {
-    const failure = recordQuietly(audit, entry)
-    if (failure !== null) {
-      logger?.warn({
-        module: 'audit',
-        operation: entry.action,
-        message: `Could not write the audit row: ${failure}`,
-      })
-    }
+    recordAudit(audit, logger, entry)
   }
 
   return {

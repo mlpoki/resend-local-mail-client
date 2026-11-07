@@ -77,3 +77,30 @@ export function recordQuietly(writer: AuditWriter | undefined, entry: AuditEntry
     return error instanceof Error ? error.message : String(error)
   }
 }
+
+/** The slice of a logger this helper needs; avoids importing the whole module. */
+export interface AuditWarnLogger {
+  warn(fields: { module?: string; operation: string; message?: string }): void
+}
+
+/**
+ * Records an audited action, downgrading a write failure to a warning.
+ *
+ * Lives here rather than beside each caller because the failure policy is the
+ * point: the action already happened, so an audit insert that fails must not undo
+ * it — but it must not pass silently either. `credential.*` and `domain.*` share
+ * this one implementation so the policy cannot drift between them.
+ */
+export function auditAction(
+  writer: AuditWriter | undefined,
+  logger: AuditWarnLogger | undefined,
+  entry: AuditEntry,
+): void {
+  const failure = recordQuietly(writer, entry)
+  if (failure === null) return
+  logger?.warn({
+    module: 'audit',
+    operation: entry.action,
+    message: `Could not write the audit row: ${failure}`,
+  })
+}

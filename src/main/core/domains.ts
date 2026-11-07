@@ -2,7 +2,7 @@ import { AppErrorException } from '../../shared/errors'
 import type { Domain } from '../../shared/schemas/domain-types'
 import type { DomainRepository } from '../db/domains.repo'
 import type { DomainProvider } from '../resend/provider'
-import { recordQuietly, type AuditEntry, type AuditWriter } from './audit'
+import { auditAction as recordAudit, type AuditWriter } from './audit'
 
 /**
  * The three `domain.*` channels from `docs/v1-scope.md` §5, as one module
@@ -84,15 +84,9 @@ export function createDomainService(deps: DomainServiceDeps): DomainService {
     return typeof deps.provider === 'function' ? deps.provider() : deps.provider
   }
 
-  function auditAction(entry: AuditEntry): void {
-    const failure = recordQuietly(audit, entry)
-    if (failure !== null) {
-      logger?.warn({
-        module: 'audit',
-        operation: entry.action,
-        message: `Could not write the audit row: ${failure}`,
-      })
-    }
+  /** Writes an audit row; a failure becomes a warning, never a lost action. */
+  function auditAction(entry: Parameters<typeof recordAudit>[2]): void {
+    recordAudit(audit, logger, entry)
   }
 
   return {

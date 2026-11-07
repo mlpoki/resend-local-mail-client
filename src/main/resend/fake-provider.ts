@@ -1,4 +1,5 @@
-import { AppErrorException, type AppErrorCode } from '../../shared/errors'
+import { AppErrorException } from '../../shared/errors'
+import { mapDomainFailure, type SdkFailureLike } from './domain-errors'
 import { mapRecordStatus } from '../core/domain-status'
 import type { DomainRecord } from '../../shared/schemas/domain-types'
 import type {
@@ -49,12 +50,14 @@ export interface FakeProviderOptions {
   /**
    * The next single call fails, then the provider recovers.
    *
-   * `code` lets a test model the *mapped* error a real adapter would produce for
-   * a given API answer — e.g. `validation_error` on a duplicate domain maps to
-   * `INVALID_ARGUMENT`, which a bare 403 cannot express. When omitted, the code
-   * is derived from `statusCode` the way the SDK adapter derives it.
+   * Shaped like the API's own error object and mapped through the *same*
+   * `mapDomainFailure` the SDK adapter uses. That is deliberate: an earlier
+   * version derived the code from `statusCode` alone, which made a duplicate
+   * domain (403 `validation_error`) produce `AUTH_PERMISSION_DENIED` here and
+   * `INVALID_ARGUMENT` in production — so a page test would have asserted the
+   * wrong copy. One mapping function means the fake cannot disagree with reality.
    */
-  failNext?: { statusCode: number | null; message: string; code?: AppErrorCode } | undefined
+  failNext?: FakeFailure | undefined
   /** Every call takes this long before answering. */
   stallMs?: number | undefined
   /** Per-call bound; a stall longer than this rejects as `NETWORK_ERROR`. */
@@ -63,24 +66,18 @@ export interface FakeProviderOptions {
   duplicateIds?: boolean | undefined
 }
 
+/** The API's error object shape, which is what the fake injects. */
+export type FakeFailure = SdkFailureLike
+
 /**
- * A failure test double.
+ * Maps an injected failure through the production mapping.
  *
- * The SDK adapter's mapping is the authority: this only has to produce the same
- * *outcome* the real path would, so a test can inject "the next call is a
- * duplicate domain" without imitating HTTP.
+ * The fake must not have its own opinion about what a status code means: the
+ * contract suite runs both providers, and a page test using the fake has to see
+ * the copy a real user would see.
  */
-function failure(
-  statusCode: number | null,
-  message: string,
-  code?: AppErrorCode,
-): AppErrorException {
-  if (code !== undefined) return new AppErrorException(code, message)
-  if (statusCode === 429) return new AppErrorException('RATE_LIMITED', message)
-  if (statusCode === null) return new AppErrorException('NETWORK_ERROR', message)
-  if (statusCode === 401 || statusCode === 400) return new AppErrorException('AUTH_INVALID', message)
-  if (statusCode === 403) return new AppErrorException('AUTH_PERMISSION_DENIED', message)
-  return new AppErrorException('UNKNOWN_ERROR', message)
+function failure(error: FakeFailure): AppErrorException {
+  return mapDomainFailure(error)
 }
 
 function toRecord(seed: FakeRecordSeed): DomainRecord {
@@ -134,7 +131,7 @@ export function createFakeProvider(options: FakeProviderOptions = {}): DomainPro
     if (pendingFailure !== undefined) {
       const failureOptions = pendingFailure
       pendingFailure = undefined
-      throw failure(failureOptions.statusCode, failureOptions.message, failureOptions.code)
+      throw failure(failureOptions)
     }
 
     if (stallMs <= 0) return
@@ -142,14 +139,18 @@ export function createFakeProvider(options: FakeProviderOptions = {}): DomainPro
     if (timeoutMs !== undefined && stallMs > timeoutMs) {
       // Shaped like the SDK's own timeout path: a bounded wait that gives up.
       await new Promise((resolve) => setTimeout(resolve, timeoutMs))
-      throw failure(null, 'Resend did not respond in time')
+      throw failure({
+        statusCode: null,
+        name: 'application_error',
+        message: 'Resend did not respond in time',
+      })
     }
     await new Promise((resolve) => setTimeout(resolve, stallMs))
   }
 
   function findById(id: string): StoredDomain {
     const found = domains.find((domain) => domain.seed.resendDomainId === id)
-    if (found === undefined) throw failure(404, 'Domain not found')
+    if (found === undefined) throw failure({ statusCode: 404, name: 'not_found', message: 'Domain not found' })
     return found
   }
 

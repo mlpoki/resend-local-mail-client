@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  describeStatus,
+  deleteConfirmationText,
   describeRecordKind,
+  describeStatus,
   isDeleteConfirmationRequired,
   needsReceivingAction,
   receivingNotice,
@@ -162,26 +163,31 @@ describe('high-risk confirmation', () => {
   })
 
   it('does not require one for a reversible action', () => {
-    // Verifying is idempotent (§measured: repeated calls are safe), so asking
+    // Verifying is idempotent (measured: repeated calls are safe), so asking
     // twice would train the user to click through the important dialog.
     expect(isDeleteConfirmationRequired('verify')).toBe(false)
     expect(isDeleteConfirmationRequired('create')).toBe(false)
   })
+
+  it('names the consequence in the confirmation, not just the word "delete"', () => {
+    const text = deleteConfirmationText(domain())
+    // The user has to know what they are agreeing to: sending identities stop
+    // working, new mail stops arriving, local history stays.
+    expect(text).toContain('ml.example.test')
+    expect(text).toContain('历史邮件')
+  })
 })
 
-describe('failure detail', () => {
-  it('prefers Resend own words over a generic label', () => {
-    const detail = describeStatus('failed', 'The DKIM record could not be found')
-    expect(detail).toContain('The DKIM record could not be found')
-  })
-
-  it('falls back to the status label when Resend gave no message', () => {
+describe('status labels', () => {
+  it('labels a failure without inventing a reason', () => {
+    // Resend's own words come from the store's error, shown next to the row; the
+    // badge must not claim a cause of its own.
     expect(describeStatus('failed')).toBe('验证失败')
   })
 
-  it('never invents a reason for an unknown status', () => {
-    const detail = describeStatus('unknown')
-    expect(detail).not.toContain('resend')
-    expect(detail.length).toBeGreaterThan(0)
+  it('does not present an unknown status as a failure', () => {
+    const label = describeStatus('unknown')
+    expect(label).not.toContain('失败')
+    expect(label.length).toBeGreaterThan(0)
   })
 })

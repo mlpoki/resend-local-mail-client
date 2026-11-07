@@ -32,7 +32,8 @@ export function inboxGuide(configured: boolean, receiving: boolean | null): Inbo
  * empty state must not claim there is no mail while the channel is broken.
  */
 export function inboxEmptyTitle(configured: boolean, receiving: boolean | null): string {
-  if (!configured) return '收件还没开始'
-  if (receiving === false) return '收件还没开始'
-  return '这里还没有邮件'
+  // Both prerequisites collapse to the same headline on purpose: to the user the
+  // situation is identical ("receiving has not started"), and the guide bar above
+  // names which prerequisite is missing.
+  return configured && receiving !== false ? '这里还没有邮件' : '收件还没开始'
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import CredentialBanner from './components/CredentialBanner.vue'
 import InboxPane from './components/InboxPane.vue'
 import Domains from './pages/Domains.vue'
@@ -33,6 +33,26 @@ const showOnboarding = computed(
   () => !credentials.loading.value && !credentials.configured.value && !skippedSetup.value,
 )
 
+/**
+ * Loads the domain list as soon as there is a key to load it with.
+ *
+ * Without this the inbox's "no receiving channel" bar could never fire: the list
+ * was only ever fetched when the user opened the domain page, so a normal launch
+ * had `hasReceivingChannel === null` (unknown) and showed nothing. A-11 requires
+ * that bar to appear when there is no channel, so the list has to be read on
+ * startup, and again after a key is added.
+ *
+ * `immediate` covers the already-configured launch; the watcher covers onboarding
+ * completing in this same session.
+ */
+watch(
+  () => credentials.configured.value,
+  (configured) => {
+    if (configured) void domains.refresh()
+  },
+  { immediate: true },
+)
+
 function onConfigured(): void {
   skippedSetup.value = false
 }
@@ -49,9 +69,9 @@ function openCredentialSetup(): void {
 /**
  * Opens the domain page, refreshing it first.
  *
- * The refresh is not cosmetic: the inbox bar exists because the last known list
- * has no receiving channel, and the page has to show the current truth rather than
- * whatever was cached when the app started.
+ * The refresh keeps the page equal to the present: the list loaded at startup can
+ * be minutes old by the time the user opens it, and DNS state changes outside this
+ * app.
  */
 function openDomains(): void {
   view.value = 'domains'

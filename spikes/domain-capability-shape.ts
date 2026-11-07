@@ -54,8 +54,13 @@ try {
       console.log(`  - ${record.record} type=${record.type} status=${record.status} name=${record.name}`);
       if (record.type === 'MX') console.log(`    value=${record.value}`);
     }
-    const receiving = detail.data.records.filter((record) => record.type === 'MX');
-    console.log(`\nMX records while receiving is disabled: ${receiving.length}`);
+    // Count by `record === 'Receiving'`, NOT by DNS type: an SPF record is also
+    // `type: 'MX'` (measured), so filtering on the type would report a receiving
+    // MX that is not there — the same trap `docs/spikes/domain-records.md` records.
+    const receiving = detail.data.records.filter((record) => record.record === 'Receiving');
+    const mxTyped = detail.data.records.filter((record) => record.type === 'MX');
+    console.log(`records with record='Receiving' while receiving is disabled: ${String(receiving.length)}`);
+    console.log(`records with type='MX' (SPF included): ${mxTyped.length}`);
   }
 } finally {
   const removedResponse = await resend.domains.remove(id);
