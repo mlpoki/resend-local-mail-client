@@ -12,8 +12,13 @@
     "typecheck": "tsc --noEmit",
     "spike:domains": "tsx spikes/check-domains.ts",
     "spike:enable-receiving": "tsx spikes/enable-receiving.ts",
+    "spike:verify-domain": "tsx spikes/verify-domain.ts",
+    "spike:samples": "tsx spikes/deliver-samples.ts",
     "spike:v001": "tsx spikes/v001-receiving.ts",
-    "spike:v003": "tsx spikes/v003-headers.ts"
+    "spike:v003": "tsx spikes/v003-headers.ts",
+    "spike:v004": "tsx spikes/v004-routing.ts",
+    "spike:v007": "tsx spikes/v007-idempotency.ts",
+    "spike:v008": "tsx spikes/v008-retention.ts"
   },
   "dependencies": {
     "resend": "6.37.0"
