@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { noInput } from './credential'
 
 export const outboundDraftInput = z.strictObject({
   from: z.string().min(1),
@@ -29,8 +28,6 @@ export const outboundResolveUnknownInput = z.strictObject({
   id: z.string().min(1),
   decision: z.enum(OUTBOUND_UNKNOWN_DECISIONS),
 })
-
-export const noOutboundInput = noInput
 
 export type OutboundDraftInput = z.infer<typeof outboundDraftInput>
 export type OutboundSendInput = z.infer<typeof outboundSendInput>

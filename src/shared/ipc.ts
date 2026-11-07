@@ -56,9 +56,9 @@ export function isIpcChannel(channel: string): channel is IpcChannel {
 export type InvokeIpc = (channel: IpcChannel, payload?: unknown) => Promise<Result<unknown>>
 
 /**
- * Turns `credential.status` style channel names into the `credential.status`
- * method names exposed on `window.api`, which is also what the contract test
- * compares against `IPC_CHANNELS`.
+ * Returns the dotted method names of the nested preload API object
+ * (`credential.status`, `mail.list`, …) so the contract test can compare the
+ * exposed surface with `IPC_CHANNELS` and the placeholder page can count it.
  */
 export function flattenApiNames(api: Record<string, unknown>): string[] {
   const names: string[] = []

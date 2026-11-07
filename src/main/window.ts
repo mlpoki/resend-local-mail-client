@@ -28,10 +28,23 @@ export function buildWindowOptions(preloadPath: string): BrowserWindowConstructo
 }
 
 /**
- * Only the dev server and bundled renderer files may be navigated to. Any other
- * in-window navigation (mail links, remote pages) is denied by the caller.
+ * Only the bundled renderer document (production) or the dev server origin
+ * (development) may be navigated to. Everything else — mail links, remote
+ * pages, other local files — is denied by the caller. Prefix comparison is
+ * deliberately avoided: `localhost:5173.evil.test` must not pass.
  */
-export function isAllowedNavigation(url: string, rendererUrl?: string): boolean {
-  if (rendererUrl !== undefined && url.startsWith(rendererUrl)) return true
-  return url.startsWith('file://')
+export function isAllowedNavigation(url: string, rendererBase: string): boolean {
+  let target: URL
+  let base: URL
+  try {
+    target = new URL(url)
+    base = new URL(rendererBase)
+  } catch {
+    return false
+  }
+
+  if (base.protocol === 'file:') {
+    return target.protocol === 'file:' && target.pathname === base.pathname
+  }
+  return target.origin === base.origin
 }

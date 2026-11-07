@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { noInput } from './credential'
 
 export const appSettingsSchema = z.strictObject({
   pollVisibleSeconds: z.number().int(),
@@ -17,5 +16,3 @@ export const settingsSetInput = z.strictObject({
 })
 
 export type SettingsSetInput = z.infer<typeof settingsSetInput>
-
-export const settingsGetInput = noInput

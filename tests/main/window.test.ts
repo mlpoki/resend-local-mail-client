@@ -16,11 +16,25 @@ describe('buildWindowOptions', () => {
     // Don't paint a blank window before the renderer is ready.
     expect(options.show).toBe(false)
   })
+})
 
-  it('denies navigation away from the renderer origin', () => {
-    expect(isAllowedNavigation('file:///app/out/renderer/index.html')).toBe(true)
-    expect(isAllowedNavigation('https://attacker.test/')).toBe(false)
-    expect(isAllowedNavigation('http://localhost:5173/', 'http://localhost:5173')).toBe(true)
-    expect(isAllowedNavigation('https://attacker.test/', 'http://localhost:5173')).toBe(false)
+describe('isAllowedNavigation', () => {
+  it('allows only the bundled renderer document in production', () => {
+    const base = 'file:///D:/app/out/renderer/index.html'
+    expect(isAllowedNavigation('file:///D:/app/out/renderer/index.html#mail', base)).toBe(true)
+    expect(isAllowedNavigation('file:///D:/app/out/renderer/other.html', base)).toBe(false)
+    expect(isAllowedNavigation('https://attacker.test/', base)).toBe(false)
+  })
+
+  it('allows only the dev server origin in development', () => {
+    const base = 'http://localhost:5173/'
+    expect(isAllowedNavigation('http://localhost:5173/mail/1', base)).toBe(true)
+    expect(isAllowedNavigation('http://localhost:5173.evil.test/', base)).toBe(false)
+    expect(isAllowedNavigation('https://attacker.test/', base)).toBe(false)
+  })
+
+  it('refuses to guess when the URL or the base is malformed', () => {
+    expect(isAllowedNavigation('not a url', 'file:///D:/app/out/renderer/index.html')).toBe(false)
+    expect(isAllowedNavigation('file:///D:/app/out/renderer/index.html', 'not a url')).toBe(false)
   })
 })

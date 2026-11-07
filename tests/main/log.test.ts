@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -96,6 +104,26 @@ describe('application log', () => {
       '"operation":"first-day"',
     )
     expect(readCurrentLog(directory)).toContain('"operation":"second-day"')
+  })
+
+  it('archives a log left over from an earlier run before writing today', () => {
+    const directory = makeDirectory()
+    const current = join(directory, 'application.log')
+    const previousDay = new Date(2026, 10, 6, 9, 0, 0)
+    writeFileSync(current, '{"operation":"yesterday"}\n')
+    utimesSync(current, previousDay, previousDay)
+
+    const logger = createLogger({ directory, now: () => new Date(2026, 10, 7, 9, 0, 0) })
+    logger.info({ operation: 'today' })
+
+    expect(readdirSync(directory).sort()).toEqual([
+      'application-2026-11-06.log',
+      'application.log',
+    ])
+    expect(readFileSync(join(directory, 'application-2026-11-06.log'), 'utf8')).toContain(
+      '"operation":"yesterday"',
+    )
+    expect(readCurrentLog(directory)).toContain('"operation":"today"')
   })
 
   it('creates the log directory on first write', () => {

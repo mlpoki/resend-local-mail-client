@@ -1,12 +1,16 @@
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { getLogger, initAppLogger } from './log'
 import { createIpcRouter, registerIpcHandlers } from './ipc/registry'
 import { acquireSingleInstance, focusMainWindow } from './single-instance'
 import { buildWindowOptions, isAllowedNavigation } from './window'
 
 const preloadPath = join(__dirname, '../preload/index.cjs')
+const rendererFile = join(__dirname, '../renderer/index.html')
 const rendererUrl = process.env['ELECTRON_RENDERER_URL']
+// Production navigates to the bundled document; development to the dev server.
+const rendererBase = rendererUrl ?? pathToFileURL(rendererFile).href
 
 initAppLogger(join(app.getPath('userData'), 'logs'))
 const logger = getLogger()
@@ -31,7 +35,7 @@ function createMainWindow(): void {
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedNavigation(url, rendererUrl)) {
+    if (!isAllowedNavigation(url, rendererBase)) {
       logger.warn({ module: 'window', operation: 'blocked-navigation', message: url })
       event.preventDefault()
     }
@@ -51,7 +55,7 @@ function createMainWindow(): void {
 
   const loading = rendererUrl
     ? window.loadURL(rendererUrl)
-    : window.loadFile(join(__dirname, '../renderer/index.html'))
+    : window.loadFile(rendererFile)
   loading.catch((error: unknown) => {
     logger.error({ module: 'window', operation: 'load-renderer', error })
   })

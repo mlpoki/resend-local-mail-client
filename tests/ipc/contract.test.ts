@@ -14,7 +14,7 @@ import {
   type IpcHandlerMap,
   type IpcMainLike,
 } from '../../src/main/ipc/registry'
-import type { Logger } from '../../src/main/log'
+import type { LogFields, Logger } from '../../src/main/log'
 
 const logger: Logger = {
   directory: '',
@@ -69,6 +69,32 @@ describe('IPC router', () => {
       error: { code: 'INVALID_ARGUMENT', message: 'Invalid arguments for credential.status' },
     })
     expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('logs only the failing field path, never the rejected payload', async () => {
+    const records: LogFields[] = []
+    const capturing: Logger = {
+      directory: '',
+      info: () => {},
+      warn: (fields) => records.push(fields),
+      error: () => {},
+      child: () => capturing,
+    }
+    const router = createIpcRouter({}, capturing)
+
+    await router('credential.set', {
+      apiKey: 'ok',
+      leaked: 're_SHOULD_NOT_BE_LOGGED',
+    })
+
+    expect(records).toEqual([
+      {
+        operation: 'credential.set',
+        requestId: expect.any(String),
+        message: 'Invalid arguments: (root)',
+      },
+    ])
+    expect(JSON.stringify(records)).not.toContain('SHOULD_NOT_BE_LOGGED')
   })
 
   it('passes the parsed payload and a requestId to the handler', async () => {

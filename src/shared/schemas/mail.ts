@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { noInput } from './credential'
 
 export const MAIL_FOLDERS = ['inbox', 'archived', 'starred', 'trash'] as const
 export type MailFolder = (typeof MAIL_FOLDERS)[number]
@@ -22,10 +21,6 @@ export const mailSetFlagsInput = z.strictObject({
   isStarred: z.boolean().optional(),
   isArchived: z.boolean().optional(),
 })
-
-export const mailSoftDeleteInput = mailGetInput
-export const mailRestoreInput = mailGetInput
-export const mailEmptyTrashInput = noInput
 
 export type MailListInput = z.infer<typeof mailListInput>
 export type MailGetInput = z.infer<typeof mailGetInput>

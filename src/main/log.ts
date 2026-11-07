@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
@@ -76,7 +76,7 @@ function dayKey(date: Date): string {
 
 export function createLogger(options: LoggerOptions): Logger {
   const now = options.now ?? (() => new Date())
-  const state: { day?: string; ready?: boolean } = {}
+  const state: { day?: string; directoryReady?: boolean } = {}
 
   function rotate(previousDay: string): void {
     const current = join(options.directory, LOG_FILE)
@@ -86,15 +86,25 @@ export function createLogger(options: LoggerOptions): Logger {
   }
 
   function ensureDirectory(): void {
-    if (state.ready) return
+    if (state.directoryReady) return
     mkdirSync(options.directory, { recursive: true })
-    state.ready = true
+    state.directoryReady = true
   }
 
   function write(level: LogLevel, fields: LogFields, fixedModule?: string): void {
     const timestamp = now()
     const day = dayKey(timestamp)
-    if (state.day !== undefined && state.day !== day) rotate(state.day)
+    if (state.day === undefined) {
+      // First write in this process: a log left by an earlier run may belong to
+      // an earlier day. Archive it by its own date instead of appending into it.
+      const current = join(options.directory, LOG_FILE)
+      if (existsSync(current)) {
+        const previousDay = dayKey(statSync(current).mtime)
+        if (previousDay !== day) rotate(previousDay)
+      }
+    } else if (state.day !== day) {
+      rotate(state.day)
+    }
     state.day = day
 
     const record: Record<string, unknown> = {

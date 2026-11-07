@@ -53,11 +53,15 @@ export function createIpcRouter(handlers: IpcHandlerMap, logger?: Logger): IpcRo
 
     const parsed = CHANNEL_INPUT_SCHEMAS[channel].safeParse(payload)
     if (!parsed.success) {
+      // Log field paths only: Zod issues can carry the rejected input, which
+      // may be a credential. The payload must never reach the log.
+      const fields = parsed.error.issues
+        .map((issue) => issue.path.join('.') || '(root)')
+        .join(', ')
       logger?.warn({
         operation: channel,
         requestId,
-        message: 'Invalid arguments',
-        error: parsed.error,
+        message: `Invalid arguments: ${fields}`,
       })
       return err({
         code: 'INVALID_ARGUMENT',

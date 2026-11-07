@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { noInput } from './credential'
 
 export const identityCreateInput = z.strictObject({
   emailAddress: z.email(),
@@ -17,8 +16,6 @@ export const identityUpdateInput = z.strictObject({
   displayName: z.string().max(200).optional(),
   replyTo: z.email().optional(),
 })
-
-export const identityListInput = noInput
 
 export type IdentityCreateInput = z.infer<typeof identityCreateInput>
 export type IdentitySetDefaultInput = z.infer<typeof identitySetDefaultInput>

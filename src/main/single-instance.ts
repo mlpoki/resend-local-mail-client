@@ -1,7 +1,9 @@
 /**
  * Single-instance behaviour, split from Electron so the branch can be unit
- * tested: the second process asks for the lock, fails, wakes the first window
- * and exits. The first process keeps running and handles `second-instance`.
+ * tested. The second process cannot reach the first window: it calls
+ * `requestSingleInstanceLock()`, fails, notifies the platform and exits. The
+ * lock holder receives Electron's `second-instance` event and focuses its
+ * window there (see `src/main/index.ts`).
  */
 export interface SingleInstanceDeps {
   requestLock(): boolean
