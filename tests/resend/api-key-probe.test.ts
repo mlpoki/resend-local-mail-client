@@ -1,0 +1,79 @@
+import { describe, expect, it, vi } from 'vitest'
+import { AppErrorException } from '../../src/shared/errors'
+import {
+  createApiKeyProbe,
+  mapProbeFailure,
+  type ProbeCall,
+  type ProbeOutcome,
+} from '../../src/main/resend/api-key-probe'
+
+function failureOf(statusCode: number | undefined, message?: string): ProbeOutcome {
+  return { error: message === undefined ? { statusCode } : { statusCode, message } }
+}
+
+const accepted: ProbeOutcome = { error: null }
+
+function probe(call: ProbeCall) {
+  return createApiKeyProbe(call)
+}
+
+/** Runs the probe and returns the thrown `AppErrorException`, failing the test if none. */
+async function codeOf(call: ProbeCall): Promise<string> {
+  try {
+    await probe(call).verify('re_TEST')
+  } catch (error) {
+    if (error instanceof AppErrorException) return error.code
+    throw error
+  }
+  throw new Error('expected the probe to throw')
+}
+
+describe('API key probe', () => {
+  it('resolves when the API accepts the key', async () => {
+    await expect(probe(async () => accepted).verify('re_TEST')).resolves.toBeUndefined()
+  })
+
+  // Measured 2026-11-07: a revoked key gets 400 validation_error, not 401.
+  it('treats a 400 and a 401 as AUTH_INVALID', async () => {
+    expect(await codeOf(async () => failureOf(400, 'API key is invalid'))).toBe('AUTH_INVALID')
+    expect(await codeOf(async () => failureOf(401, 'API key is invalid'))).toBe('AUTH_INVALID')
+  })
+
+  it('maps a 403 to AUTH_PERMISSION_DENIED and a 429 to RATE_LIMITED', async () => {
+    expect(await codeOf(async () => failureOf(403, 'restricted key'))).toBe('AUTH_PERMISSION_DENIED')
+    expect(await codeOf(async () => failureOf(429, 'too many requests'))).toBe('RATE_LIMITED')
+  })
+
+  it('maps 5xx and an unreachable network to NETWORK_ERROR, never to AUTH_INVALID', async () => {
+    expect(await codeOf(async () => failureOf(503, 'upstream down'))).toBe('NETWORK_ERROR')
+
+    const offline: ProbeCall = async () => {
+      const error = new Error('fetch failed')
+      error.name = 'TypeError'
+      throw error
+    }
+    // A user on a flaky connection must not be told to rotate a good key.
+    expect(await codeOf(offline)).toBe('NETWORK_ERROR')
+
+    const refused: ProbeCall = async () => {
+      const error = new Error('connect ECONNREFUSED') as Error & { code: string }
+      error.code = 'ECONNREFUSED'
+      throw error
+    }
+    expect(await codeOf(refused)).toBe('NETWORK_ERROR')
+  })
+
+  it('passes the SDK error message through so the user sees Resend own words', () => {
+    const mapped = mapProbeFailure(400, 'API key is invalid')
+    expect(mapped.message).toBe('API key is invalid')
+    expect(mapProbeFailure(400, undefined).message).toBe('Resend rejected the API key')
+    // An empty message is treated like a missing one.
+    expect(mapProbeFailure(400, '').message).toBe('Resend rejected the API key')
+  })
+
+  it('hands the key only to the injected call', async () => {
+    const call = vi.fn<ProbeCall>(async () => accepted)
+    await probe(call).verify('re_TEST')
+    expect(call).toHaveBeenCalledWith('re_TEST')
+  })
+})

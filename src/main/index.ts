@@ -1,9 +1,12 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, ipcMain, safeStorage } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { createCredentialStore, createSafeStorageProtector } from './credentials'
 import { closeDatabase, openDatabase, type MailDatabase } from './db'
 import { getLogger, initAppLogger } from './log'
-import { createIpcRouter, registerIpcHandlers } from './ipc/registry'
+import { createCredentialHandlers } from './ipc/credential'
+import { createIpcRouter, registerIpcHandlers, type IpcHandlerMap } from './ipc/registry'
+import { createSdkApiKeyProbe } from './resend/sdk-probe'
 import { acquireSingleInstance, focusMainWindow } from './single-instance'
 import { buildWindowOptions, isAllowedNavigation } from './window'
 
@@ -83,6 +86,23 @@ function createMainWindow(): void {
   })
 }
 
+/**
+ * Everything the IPC router can serve, assembled here so each feature module
+ * stays free of Electron imports.
+ *
+ * The credential store is created up front, but it only reads from disk on
+ * demand, so an unconfigured machine pays nothing for it.
+ */
+function buildHandlers(): IpcHandlerMap {
+  const store = createCredentialStore({
+    file: join(app.getPath('userData'), 'credentials', 'api-key.json'),
+    protector: createSafeStorageProtector(safeStorage),
+  })
+  return {
+    ...createCredentialHandlers({ store, probe: createSdkApiKeyProbe() }),
+  }
+}
+
 const hasLock = acquireSingleInstance({
   requestLock: () => app.requestSingleInstanceLock(),
   // The lock holder receives `second-instance` below and focuses its window;
@@ -96,7 +116,7 @@ if (hasLock) {
 
   void app.whenReady().then(() => {
     database = openArchive()
-    const router = createIpcRouter({}, logger.child('ipc'))
+    const router = createIpcRouter(buildHandlers(), logger.child('ipc'))
     registerIpcHandlers(ipcMain, router)
     createMainWindow()
 

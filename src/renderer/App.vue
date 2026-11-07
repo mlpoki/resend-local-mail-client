@@ -1,52 +1,95 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { flattenApiNames } from '../shared/ipc'
+import { computed, ref } from 'vue'
+import InboxPane from './components/InboxPane.vue'
+import Onboarding from './pages/Onboarding.vue'
+import { useCredentials } from './stores/credentials'
 
-const api = window.api
-const channelNames = computed(() =>
-  api ? flattenApiNames(api as unknown as Record<string, unknown>) : [],
+/**
+ * Application root.
+ *
+ * A11 owns both branches: no usable credential → onboarding (with an explicit
+ * way past it), any later launch → straight into the shell. The second branch
+ * is how "still configured after a restart" is observed from the UI.
+ */
+const credentials = useCredentials()
+
+/** Set when the user skips setup: they are in the app, without a key. */
+const skippedSetup = ref(false)
+
+const showOnboarding = computed(
+  () => !credentials.loading.value && !credentials.configured.value && !skippedSetup.value,
 )
 
-// These two stay `undefined` only when the renderer really has no Node access.
-const requireType = typeof (globalThis as Record<string, unknown>)['require']
-const processType = typeof (globalThis as Record<string, unknown>)['process']
+// Until A11's domain work lands there is no reliable channel count, so this
+// stays `true` and the guide bar is driven by the credential state alone.
+const hasReceivingChannel = ref(true)
+
+function onConfigured(): void {
+  skippedSetup.value = false
+}
+
+function onSkip(): void {
+  skippedSetup.value = true
+}
+
+function openCredentialSetup(): void {
+  // Re-showing onboarding is the only credential surface in this task; the
+  // dedicated settings page arrives with the domain work.
+  skippedSetup.value = false
+}
 </script>
 
 <template>
-  <main class="shell">
-    <p class="eyebrow">Resend Local Mail · 骨架占位页</p>
-    <h1>本地邮件工作台</h1>
-    <p class="lede">
-      壳已启动。白名单 IPC、脱敏日志与单实例锁随窗口一起就位，业务页面由后续任务填入。
-    </p>
+  <div v-if="credentials.loading.value" class="booting" aria-live="polite">正在启动…</div>
 
-    <section class="panel" aria-labelledby="probe-title">
-      <h2 id="probe-title">渲染进程诊断</h2>
-      <dl class="probe">
-        <dt>typeof require</dt>
-        <dd id="probe-require">{{ requireType }}</dd>
-        <dt>typeof process</dt>
-        <dd id="probe-process">{{ processType }}</dd>
-        <dt>window.api</dt>
-        <dd id="probe-api">{{ api ? '已加载' : '缺失' }}</dd>
-        <dt>白名单通道</dt>
-        <dd id="probe-channels">{{ channelNames.length }} 条</dd>
-      </dl>
-      <p class="hint">前三项若不为 <code>undefined</code> / <code>已加载</code>，说明安全基线被破坏。</p>
-    </section>
+  <Onboarding v-else-if="showOnboarding" @configured="onConfigured" @skip="onSkip" />
+
+  <main v-else class="shell">
+    <header class="masthead">
+      <div>
+        <p class="eyebrow">Resend Local Mail</p>
+        <h1>本地邮件工作台</h1>
+      </div>
+      <span class="status" :data-configured="credentials.configured.value">
+        {{ credentials.configured.value ? '凭据已配置' : '凭据未配置' }}
+      </span>
+    </header>
+
+    <InboxPane
+      :configured="credentials.configured.value"
+      :has-receiving-channel="hasReceivingChannel"
+      @configure="openCredentialSetup"
+      @configure-domain="openCredentialSetup"
+    />
   </main>
 </template>
 
 <style scoped>
+.booting {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  color: #5a6b8c;
+  font-size: 14px;
+}
+
 .shell {
-  max-width: 720px;
+  max-width: 880px;
   margin: 0 auto;
-  padding: 64px 40px;
+  padding: 48px 40px;
   color: #1d2330;
 }
 
+.masthead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 28px;
+}
+
 .eyebrow {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
   color: #5a6b8c;
   font-size: 13px;
   letter-spacing: 0.08em;
@@ -55,60 +98,24 @@ const processType = typeof (globalThis as Record<string, unknown>)['process']
 
 h1 {
   margin: 0;
-  font-size: 32px;
+  font-size: 28px;
   font-weight: 600;
 }
 
-.lede {
-  margin: 12px 0 32px;
-  max-width: 560px;
-  color: #4b566b;
-  font-size: 15px;
-  line-height: 1.7;
-}
-
-.panel {
-  background: #ffffff;
+.status {
+  flex: none;
+  margin-top: 6px;
+  padding: 5px 12px;
   border: 1px solid #d8dfeb;
-  border-radius: 12px;
-  padding: 24px 28px;
-  box-shadow: 0 1px 0 #e7ecf4;
-}
-
-h2 {
-  margin: 0 0 16px;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.probe {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 10px 24px;
-  margin: 0;
-  font-size: 14px;
-}
-
-.probe dt {
+  border-radius: 999px;
+  background: #ffffff;
   color: #5a6b8c;
-}
-
-.probe dd {
-  margin: 0;
-  font-family: ui-monospace, 'Cascadia Mono', monospace;
-}
-
-.hint {
-  margin: 20px 0 0;
-  color: #6b788f;
-  font-size: 13px;
-}
-
-code {
-  background: #f0f4fa;
-  border-radius: 4px;
-  padding: 1px 5px;
-  font-family: ui-monospace, 'Cascadia Mono', monospace;
   font-size: 12px;
+}
+
+.status[data-configured='true'] {
+  border-color: #bfe0c8;
+  background: #f0fbf3;
+  color: #2f6b45;
 }
 </style>
