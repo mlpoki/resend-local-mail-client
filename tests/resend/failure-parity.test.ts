@@ -7,7 +7,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
 /**
- * The fake and the real adapter must agree on what a given API answer *means*.
+ * What a given API answer *means*, pinned against measured responses.
  *
  * A-08 requires one contract suite for both providers. The contract suite covers
  * observable behaviour on success; this file covers the failure cases, because
@@ -16,9 +16,16 @@ import type { AddressInfo } from 'node:net'
  * `validation_error` to `INVALID_ARGUMENT`. A page test built on the fake then
  * asserted a copy no user would ever see.
  *
- * The measured shapes (2026-11-07/08, `docs/spikes/domain-records.md` and
- * `spikes/domain-error-shapes.ts`) are the cases below: a duplicate name, a
- * malformed name, and an invalid key all report `name: 'validation_error'`.
+ * **Where the real weight sits:** the `expected` literals below are transcribed
+ * from measured API responses (`docs/spikes/domain-records.md` §5–§7,
+ * `spikes/domain-error-shapes.ts`), so `realCode === expected` is the assertion
+ * that can catch a wrong mapping. The `fakeCode === realCode` line is now
+ * tautological — the fake delegates to the same `mapDomainFailure` — and is kept
+ * only as a guard that the delegation itself is not bypassed.
+ *
+ * The cases: a duplicate name, a malformed name, an invalid key and a rate limit.
+ * Note that the first three all report `name: 'validation_error'`; only the status
+ * code separates "your key is revoked" from "that domain name is taken".
  */
 
 /** The four recorded failure shapes, as Resend returns them. */

@@ -200,3 +200,73 @@ describe('domain repository · reads', () => {
     expect(second.createdAt).toBe(first.createdAt)
   })
 })
+
+describe('domain repository · display detail', () => {
+  it('reports the raw Resend status and region from the response that produced the row', () => {
+    // A-10: the page shows Resend's own words, and §4 fixes this table's columns
+    // so there is nowhere to store them. They live in a per-process cache.
+    const repo = repository()
+    const saved = repo.upsert(providerDomain({ status: 'partially_failed' }))
+
+    // `partially_failed` maps to the internal `failed`, and the raw word survives
+    // so the user can match it against the Resend dashboard.
+    expect(saved.status).toBe('failed')
+    expect(saved.rawStatus).toBe('partially_failed')
+    expect(saved.region).toBe('ap-northeast-1')
+  })
+
+  it('keeps the detail available through a read that did not produce it', () => {
+    // `findById` returns a row read from SQLite; the detail has to be layered on.
+    const repo = repository()
+    const saved = repo.upsert(providerDomain({ status: 'pending' }))
+
+    expect(repo.findById(saved.id)?.rawStatus).toBe('pending')
+    expect(repo.findByResendId('rd-1')?.region).toBe('ap-northeast-1')
+  })
+
+  it('reports null rather than guessing when this process has not seen the domain', () => {
+    // A restart empties the cache. The row still exists, so the page must show
+    // "no detail captured" instead of inventing a Resend status.
+    const database = freshDatabase('mail-domains-')
+    createDomainRepository({ database }).upsert(providerDomain())
+
+    const afterRestart = createDomainRepository({ database })
+    const [domain] = afterRestart.list()
+    expect(domain?.status).toBe('verified')
+    expect(domain?.rawStatus).toBeNull()
+    expect(domain?.region).toBeNull()
+  })
+
+  it('stops carrying detail for a domain that is no longer a row', () => {
+    // The cache is pruned on read, so a long session cannot accumulate one entry
+    // per domain ever seen. The observable consequence: after the row is gone and
+    // the cache has been pruned, a lookup for that id reports no detail instead
+    // of resurrecting a stale one.
+    //
+    // This is asserted through `list()` + a fresh read path rather than through a
+    // re-upsert: a re-upsert would overwrite the stale entry anyway, which is how
+    // an earlier version of this test passed with the pruning deleted.
+    const database = freshDatabase('mail-domains-')
+    const repo = createDomainRepository({ database })
+    repo.upsert(providerDomain({ resendDomainId: 'rd-1', name: 'a.test' }))
+    repo.upsert(providerDomain({ resendDomainId: 'rd-2', name: 'b.test' }))
+
+    database.prepare('DELETE FROM domains WHERE resend_domain_id = ?').run('rd-2')
+    const listed = repo.list()
+    expect(listed.map((domain) => domain.resendDomainId)).toEqual(['rd-1'])
+
+    // Re-insert the same Resend id directly, bypassing the cache, so the row is
+    // back while the cache has had its chance to forget it.
+    database
+      .prepare(
+        `INSERT INTO domains (id, resend_domain_id, domain_name, purpose, can_send, can_receive,
+                              status, dns_snapshot, last_checked_at, created_at, updated_at)
+         VALUES ('local-b2', 'rd-2', 'b.test', 'sending', 0, 0, 'verified', NULL, NULL, ?, ?)`,
+      )
+      .run('2026-11-07T12:00:00.000Z', '2026-11-07T12:00:00.000Z')
+
+    // No upsert for rd-2 happened after the prune, so any detail here would have
+    // to be leftover cache — exactly the leak the pruning removes.
+    expect(repo.findByResendId('rd-2')?.rawStatus).toBeNull()
+  })
+})

@@ -20,6 +20,14 @@ import type {
  *
  * Injected failures follow A-08: timeout, 429 and duplicate-ish results are
  * switches, not special-cased methods.
+ *
+ * **Errors are not re-implemented here.** `failNext` takes the API's own error
+ * shape and runs it through the production `mapDomainFailure`. That is deliberate:
+ * an earlier version had its own status-code table, so a duplicate domain mapped
+ * to `AUTH_PERMISSION_DENIED` under test and `INVALID_ARGUMENT` in production, and
+ * a page test asserted copy no user would ever see. The cost is that the fake
+ * cannot independently disagree with the mapping — `tests/resend/failure-parity`
+ * covers that by pinning the mapping against measured responses instead.
  */
 
 /** One seeded domain. `records` may be omitted to model a record-less domain. */
