@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { closeDatabase, openDatabase, type MailDatabase } from './db'
 import { getLogger, initAppLogger } from './log'
 import { createIpcRouter, registerIpcHandlers } from './ipc/registry'
 import { acquireSingleInstance, focusMainWindow } from './single-instance'
@@ -16,6 +17,25 @@ initAppLogger(join(app.getPath('userData'), 'logs'))
 const logger = getLogger()
 
 let mainWindow: BrowserWindow | null = null
+let database: MailDatabase | null = null
+
+/**
+ * The archive lives under `userData` (`docs/v1-scope.md` §3); there is no
+ * location picker. A failure here is fatal for the session: without a schema
+ * every later feature would be operating on nothing, so it is logged and thrown
+ * rather than continuing half-initialised.
+ */
+function openArchive(): MailDatabase {
+  const path = join(app.getPath('userData'), 'database', 'mail.db')
+  try {
+    const opened = openDatabase({ path })
+    logger.info({ module: 'db', operation: 'open', message: 'Archive database ready' })
+    return opened
+  } catch (error) {
+    logger.error({ module: 'db', operation: 'open', error })
+    throw error
+  }
+}
 
 function bringExistingWindowForward(): void {
   // Windows blocks background apps from taking the foreground on their own;
@@ -73,6 +93,7 @@ if (hasLock) {
   app.on('second-instance', bringExistingWindowForward)
 
   void app.whenReady().then(() => {
+    database = openArchive()
     const router = createIpcRouter({}, logger.child('ipc'))
     registerIpcHandlers(ipcMain, router)
     createMainWindow()
@@ -84,5 +105,12 @@ if (hasLock) {
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
+  })
+
+  app.on('will-quit', () => {
+    if (database !== null) {
+      closeDatabase(database)
+      database = null
+    }
   })
 }

@@ -25,11 +25,13 @@
     "spike:v008": "tsx spikes/v008-retention.ts"
   },
   "dependencies": {
+    "better-sqlite3": "13.0.3",
     "resend": "6.37.0",
     "vue": "3.5.45",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "9.6.0",
     "@types/node": "^22.10.2",
     "@vitejs/plugin-vue": "6.0.10",
     "electron": "45.1.0",
