@@ -1,23 +1,34 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { inboxEmptyTitle, inboxGuide } from './inbox-guide'
+
 /**
  * Inbox shell.
  *
- * At this point in the build the inbox has exactly one prerequisite it can
- * actually evaluate: whether an API key is configured. The empty state must not
- * claim "no mail yet" while a prerequisite is missing (`docs/v1-scope.md` §9),
- * so the guide bar explains the real cause instead.
+ * The empty state must not claim "no mail yet" while a prerequisite is missing
+ * (`docs/v1-scope.md` §9). There are two prerequisites, checked in the order the
+ * user can act on them, and the decision lives in `inbox-guide.ts` so it can be
+ * tested: the "no receiving channel" state cannot be reached against a healthy
+ * real account without changing that account's Resend configuration.
  *
- * The separate "no receiving channel" bar needs the channel list from
- * `domain.list`, which lands with the domains page (task 05); it is deliberately
- * not stubbed here, because a bar that can never fire is worse than no bar.
+ * `receiving` is `null` while the domain list is unknown (a failed refresh, or
+ * before the first one). That is deliberately not treated as "no channel": a bar
+ * that fires on a network error would send the user to fix something that is not
+ * broken.
  */
-defineProps<{
+const props = defineProps<{
   configured: boolean
+  /** `true` = at least one domain canReceive, `false` = none can, `null` = unknown. */
+  receiving: boolean | null
 }>()
 
 const emit = defineEmits<{
   (event: 'configure'): void
+  (event: 'open-domains'): void
 }>()
+
+const guide = computed(() => inboxGuide(props.configured, props.receiving))
+const emptyTitle = computed(() => inboxEmptyTitle(props.configured, props.receiving))
 </script>
 
 <template>
@@ -27,13 +38,29 @@ const emit = defineEmits<{
       <button type="button" class="link" @click="emit('configure')">凭据设置</button>
     </header>
 
-    <div v-if="!configured" class="guide" role="status" data-testid="guide-credentials">
+    <div
+      v-if="guide === 'credentials'"
+      class="guide"
+      role="status"
+      data-testid="guide-credentials"
+    >
       <span>还没有配置 API Key，收件不会开始。</span>
       <button type="button" class="action" @click="emit('configure')">去配置</button>
     </div>
 
+    <!-- A key is present, but nothing can receive. Named precisely, with the fix. -->
+    <div
+      v-else-if="guide === 'receiving'"
+      class="guide"
+      role="status"
+      data-testid="guide-receiving"
+    >
+      <span>还没有可收件的域名。收件需要一个已开启 Receiving 的域名和它的 MX 记录。</span>
+      <button type="button" class="action" @click="emit('open-domains')">去配置域名</button>
+    </div>
+
     <div class="empty" data-testid="inbox-empty">
-      <p class="empty-title">这里还没有邮件</p>
+      <p class="empty-title">{{ emptyTitle }}</p>
       <!-- ADR-0001 consequence: this line must be explicit, not left blank. -->
       <p class="empty-note">不展示 Resend 的 Inbox，收件只走 Catch-all。</p>
     </div>

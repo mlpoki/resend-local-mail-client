@@ -2,12 +2,18 @@ import { app, BrowserWindow, ipcMain, safeStorage } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createAuditWriter } from './core/audit'
-import { createCredentialStore, createSafeStorageProtector } from './credentials'
+import { createDomainService } from './core/domains'
+import { createCredentialStore, createSafeStorageProtector, type CredentialStore } from './credentials'
+import { createDomainRepository } from './db/domains.repo'
 import { closeDatabase, openDatabase, type MailDatabase } from './db'
 import { getLogger, initAppLogger } from './log'
 import { createCredentialHandlers } from './ipc/credential'
+import { createDomainHandlers } from './ipc/domain'
 import { createIpcRouter, registerIpcHandlers, type IpcHandlerMap } from './ipc/registry'
+import { AppErrorException } from '../shared/errors'
 import { createSdkApiKeyProbe } from './resend/sdk-probe'
+import { createSdkProvider } from './resend/sdk-provider'
+import type { DomainProvider } from './resend/provider'
 import { acquireSingleInstance, focusMainWindow } from './single-instance'
 import { buildWindowOptions, isAllowedNavigation } from './window'
 
@@ -93,15 +99,22 @@ function createMainWindow(): void {
  *
  * The credential store is created up front, but it only reads from disk on
  * demand, so an unconfigured machine pays nothing for it.
+ *
+ * The domain provider is created *per call*, not once at startup: it needs the
+ * API key, and the key can change (or be cleared) while the app is running.
+ * Building it lazily is what makes "save a new key, then refresh the domain page"
+ * use the new key instead of the one that happened to be present at launch.
  */
 function buildHandlers(archive: MailDatabase): IpcHandlerMap {
   const store = createCredentialStore({
     file: join(app.getPath('userData'), 'credentials', 'api-key.json'),
     protector: createSafeStorageProtector(safeStorage),
   })
-  // §7.9: credential writes are audited. A missing archive would be fatal
-  // before this point, so the writer always has its table.
+  // §7.9: credential and domain writes are audited. A missing archive would be
+  // fatal before this point, so the writer always has its table.
   const audit = createAuditWriter({ database: archive })
+  const repository = createDomainRepository({ database: archive })
+
   return {
     ...createCredentialHandlers({
       store,
@@ -109,7 +122,37 @@ function buildHandlers(archive: MailDatabase): IpcHandlerMap {
       audit,
       logger: logger.child('credential'),
     }),
+
+    ...createDomainHandlers({
+      service: createDomainService({
+        // Resolved per call: the provider needs the API key, and the key can be
+        // replaced or cleared while the app runs. Caching it would make the
+        // domain page keep using the key that happened to exist at startup.
+        provider: () => providerFromStore(store),
+        repository,
+        audit,
+        logger: logger.child('domain'),
+      }),
+    }),
   }
+}
+
+/**
+ * Builds a domain provider for the currently stored key.
+ *
+ * An unconfigured app gets `AUTH_INVALID` rather than a request with an empty
+ * key: §8 routes that code to the credential banner, which is the action the
+ * user actually needs to take.
+ */
+async function providerFromStore(store: CredentialStore): Promise<DomainProvider> {
+  const apiKey = await store.read()
+  if (apiKey === null || apiKey.length === 0) {
+    throw new AppErrorException(
+      'AUTH_INVALID',
+      'No API key is configured. Add one in the credential settings.',
+    )
+  }
+  return createSdkProvider({ apiKey })
 }
 
 const hasLock = acquireSingleInstance({

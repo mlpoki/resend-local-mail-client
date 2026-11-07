@@ -2,24 +2,32 @@
 import { computed, ref } from 'vue'
 import CredentialBanner from './components/CredentialBanner.vue'
 import InboxPane from './components/InboxPane.vue'
+import Domains from './pages/Domains.vue'
 import Onboarding from './pages/Onboarding.vue'
 import { useCredentials } from './stores/credentials'
+import { useDomains } from './stores/domains'
 
 /**
  * Application root.
  *
- * A11 owns both branches: no usable credential → onboarding; any later launch →
- * straight into the shell. The second branch is how "still configured after a
- * restart" is observed from the UI.
+ * A11 owns both credential branches: no usable credential → onboarding; any later
+ * launch → straight into the shell. The second branch is how "still configured
+ * after a restart" is observed from the UI.
  *
  * The credential form is never a hard gate. The spec requires "未配置时主界面不
- * 阻塞", so the user can decline setup and work in the shell; the inbox then
- * shows a guide bar instead of pretending there is no mail.
+ * 阻塞", so the user can decline setup and work in the shell; the inbox then shows
+ * a guide bar instead of pretending there is no mail.
+ *
+ * Two panes, one window: the inbox is the default view and the domain page is the
+ * one the "no receiving channel" bar leads to. A full router would be a dependency
+ * for two screens that never need history.
  */
 const credentials = useCredentials()
+const domains = useDomains()
 
 /** Set when the user declines setup: they are in the shell, without a key. */
 const skippedSetup = ref(false)
+const view = ref<'inbox' | 'domains'>('inbox')
 
 const showOnboarding = computed(
   () => !credentials.loading.value && !credentials.configured.value && !skippedSetup.value,
@@ -37,6 +45,18 @@ function onSkip(): void {
 function openCredentialSetup(): void {
   skippedSetup.value = false
 }
+
+/**
+ * Opens the domain page, refreshing it first.
+ *
+ * The refresh is not cosmetic: the inbox bar exists because the last known list
+ * has no receiving channel, and the page has to show the current truth rather than
+ * whatever was cached when the app started.
+ */
+function openDomains(): void {
+  view.value = 'domains'
+  void domains.refresh()
+}
 </script>
 
 <template>
@@ -50,15 +70,45 @@ function openCredentialSetup(): void {
         <p class="eyebrow">Resend Local Mail</p>
         <h1>本地邮件工作台</h1>
       </div>
-      <span class="status" :data-configured="credentials.configured.value">
-        {{ credentials.configured.value ? '凭据已配置' : '凭据未配置' }}
-      </span>
+      <div class="masthead-actions">
+        <nav class="view-switch" aria-label="视图">
+          <button
+            type="button"
+            class="tab"
+            :data-active="view === 'inbox'"
+            data-testid="tab-inbox"
+            @click="view = 'inbox'"
+          >
+            收件箱
+          </button>
+          <button
+            type="button"
+            class="tab"
+            :data-active="view === 'domains'"
+            data-testid="tab-domains"
+            @click="openDomains"
+          >
+            域名
+          </button>
+        </nav>
+        <span class="status" :data-configured="credentials.configured.value">
+          {{ credentials.configured.value ? '凭据已配置' : '凭据未配置' }}
+        </span>
+      </div>
     </header>
 
     <!-- Runtime invalidation: the Key was accepted once but is no longer usable. -->
     <CredentialBanner />
 
-    <InboxPane :configured="credentials.configured.value" @configure="openCredentialSetup" />
+    <InboxPane
+      v-if="view === 'inbox'"
+      :configured="credentials.configured.value"
+      :receiving="domains.hasReceivingChannel.value"
+      @configure="openCredentialSetup"
+      @open-domains="openDomains"
+    />
+
+    <Domains v-else @configure-credentials="openCredentialSetup" />
   </main>
 </template>
 
@@ -72,7 +122,7 @@ function openCredentialSetup(): void {
 }
 
 .shell {
-  max-width: 880px;
+  max-width: 980px;
   margin: 0 auto;
   padding: 48px 40px;
   color: #1d2330;
@@ -100,9 +150,37 @@ h1 {
   font-weight: 600;
 }
 
-.status {
+.masthead-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   flex: none;
-  margin-top: 6px;
+}
+
+.view-switch {
+  display: inline-flex;
+  border: 1px solid #d8dfeb;
+  border-radius: 999px;
+  padding: 2px;
+  background: #ffffff;
+}
+
+.tab {
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 14px;
+  background: none;
+  color: #5a6b8c;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tab[data-active='true'] {
+  background: #4c7ce0;
+  color: #ffffff;
+}
+
+.status {
   padding: 5px 12px;
   border: 1px solid #d8dfeb;
   border-radius: 999px;

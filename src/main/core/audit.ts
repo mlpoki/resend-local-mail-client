@@ -12,7 +12,11 @@ import type { MailDatabase } from '../db'
 export type AuditActor = 'user' | 'system'
 
 /** Actions that must be auditable. Extended as later tasks add write paths. */
-export type AuditAction = 'credential.set' | 'credential.clear'
+export type AuditAction =
+  | 'credential.set'
+  | 'credential.clear'
+  | 'domain.create'
+  | 'domain.verify'
 
 export interface AuditEntry {
   action: AuditAction
