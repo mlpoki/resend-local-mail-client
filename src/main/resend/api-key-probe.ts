@@ -43,24 +43,40 @@ export function mapProbeFailure(
   statusCode: number | null | undefined,
   message: string | null | undefined,
 ): AppErrorException {
+  // The SDK does not reject when the request fails: it resolves with an error
+  // object whose statusCode is null. That covers both an unreachable network
+  // and a reachable response whose body it could not parse, because its outer
+  // catch does not keep the cause. The dominant case by far is connectivity, and
+  // `NETWORK_ERROR` copy explicitly says the key may still be fine; the old
+  // `UNKNOWN_ERROR` fallback instead sent users after logs. Measured
+  // 2026-11-07 during the acceptance run: one request resolved this way.
+  if (statusCode === null) {
+    return new AppErrorException(
+      'NETWORK_ERROR',
+      message !== undefined && message !== null && message.length > 0
+        ? message
+        : 'Could not reach Resend',
+    )
+  }
+
   const detail =
     message !== undefined && message !== null && message.length > 0
       ? message
       : 'Resend rejected the API key'
-  const code = statusCode ?? undefined
+  const httpStatus = statusCode
 
-  if (code === 401 || code === 400) {
+  if (httpStatus === 401 || httpStatus === 400) {
     return new AppErrorException('AUTH_INVALID', detail)
   }
-  if (code === 403) {
+  if (httpStatus === 403) {
     return new AppErrorException('AUTH_PERMISSION_DENIED', detail)
   }
-  if (code === 429) {
+  if (httpStatus === 429) {
     return new AppErrorException('RATE_LIMITED', detail)
   }
   // Unlisted 4xx are request problems, not credential problems. Reporting them
   // as AUTH_INVALID would make the user rotate a key that was never at fault.
-  if (code !== undefined && code >= 400 && code < 500) {
+  if (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500) {
     return new AppErrorException('UNKNOWN_ERROR', detail)
   }
   return new AppErrorException('UNKNOWN_ERROR', detail)

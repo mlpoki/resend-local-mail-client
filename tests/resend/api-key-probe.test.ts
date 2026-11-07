@@ -7,7 +7,7 @@ import {
   type ProbeOutcome,
 } from '../../src/main/resend/api-key-probe'
 
-function failureOf(statusCode: number | undefined, message?: string): ProbeOutcome {
+function failureOf(statusCode: number | null | undefined, message?: string): ProbeOutcome {
   return { error: message === undefined ? { statusCode } : { statusCode, message } }
 }
 
@@ -73,6 +73,21 @@ describe('API key probe', () => {
     // and reporting it as AUTH_INVALID would send the user to rotate a good key.
     expect(await codeOf(async () => failureOf(404, 'not found'))).toBe('UNKNOWN_ERROR')
     expect(await codeOf(async () => failureOf(422, 'unprocessable'))).toBe('UNKNOWN_ERROR')
+  })
+
+  it('maps the SDK transport error (statusCode null) to NETWORK_ERROR', async () => {
+    // The SDK swallows a failed fetch into a resolved error object instead of
+    // rejecting. Measured 2026-11-07: `{ statusCode: null, name:
+    // 'application_error', message: 'Unable to fetch data…' }`. Without this
+    // mapping an outage reads as UNKNOWN_ERROR and sends the user after logs
+    // instead of after their connection.
+    expect(
+      await codeOf(async () =>
+        failureOf(null, 'Unable to fetch data. The request could not be resolved.'),
+      ),
+    ).toBe('NETWORK_ERROR')
+    // A null status without a message still means "request never completed".
+    expect(await codeOf(async () => failureOf(null))).toBe('NETWORK_ERROR')
   })
 
   it('passes the SDK error message through so the user sees Resend own words', () => {

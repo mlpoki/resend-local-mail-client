@@ -80,3 +80,11 @@ Standards 与 Spec 两轴都指出真问题，已逐条修：
 1. **A-11 的验收命令写的是 `pnpm exec playwright test tests/e2e/onboarding.spec.ts`**，本机没有 Playwright，也没有 `tests/e2e/`。本次用自写 CDP 脚本 `scripts/e2e-credentials.mjs`（`pnpm e2e:credentials`）覆盖同等断言，并验证过它在断言失败时退出码为 1（负向对照）。等打包阶段（D-07）统一引入 Playwright 时再迁移。
 2. **「去配置域名」引导条未实现。** 该分支需要 `domain.list` 的真实通道状态，而 `domain.list` 属于 05。本次只做凭据引导条；06 的 B-13 验收里「收件通道未开启」是另一个状态，等域名页落地后接。**这一条与 ticket 第 4 项的原始措辞不完全一致**，按实际可验证状态收敛，没有留下永远不亮的分支。
 3. 数据目录固定 `app.getPath('userData')`，符合已拍板 D2。
+
+### 2026-11-07 复验与网络失败映射修复
+
+复跑门禁：`pnpm typecheck`、`pnpm test`（113 个用例）、`pnpm build`、`pnpm e2e:credentials`（26/26）、`pnpm e2e:credentials:edge`（31/31）。
+
+首次复跑 E2E 时假 Key 一步失败，返回的不是 `AUTH_INVALID` 而是 `UNKNOWN_ERROR: Unable to fetch data…`；同一次运行里紧接着的真实 Key 验证成功，重跑也恢复 26/26。定位到真实 SDK 的边界：**传输失败不会被 reject，而是解析为 `{ statusCode: null, name: 'application_error' }` 的错误对象**，因此 `createApiKeyProbe` 里原有的「call reject → NETWORK_ERROR」分支在真实 SDK 下走不到，断网会落到 `UNKNOWN_ERROR`，让用户去发日志而不是查网络。
+
+修复：`mapProbeFailure` 对 `statusCode === null` 返回 `NETWORK_ERROR`（§8 的「网络错误」语义），并补 2 条断言锁住该形状；映射仍不让网络故障冒充 `AUTH_INVALID`。SDK 的外层 `catch` 连「2xx 但响应体解析失败」也吞成同一形状，二者无法区分；按主导成因（断网）映射，是本处明确接受的取舍。这也意味着网络瞬时失败时 E2E 的「假 Key → AUTH_INVALID」断言本身会失败——那是脚本假设了「请求一定到达 Resend」，不是实现回归。
