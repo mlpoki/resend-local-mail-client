@@ -63,6 +63,27 @@ describe('credential audit trail', () => {
     expect(entries).toEqual([{ action: 'credential.clear', actor: 'user', result: 'ok' }])
   })
 
+  it('records a failed clear, not just the successful one', async () => {
+    // §7.9 covers every write attempt. A locked or permission-denied removal
+    // used to leave no row at all because the handler audited after the call.
+    const { writer, entries } = recordingAudit()
+    const store = {
+      status: async () => ({ configured: true }),
+      read: async () => null,
+      save: async () => {},
+      clear: () => {
+        throw new AppErrorException('STORAGE_ERROR', 'credential file is locked')
+      },
+    }
+    const route = createIpcRouter(createCredentialHandlers({ store, probe: probe(), audit: writer }))
+
+    const result = await route('credential.clear')
+
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('STORAGE_ERROR')
+    expect(entries).toEqual([{ action: 'credential.clear', actor: 'user', result: 'failed' }])
+  })
+
   it('still stores the key when the audit write fails', async () => {
     const store = createCredentialStore({
       file: makeTemporaryCredentialFile(),

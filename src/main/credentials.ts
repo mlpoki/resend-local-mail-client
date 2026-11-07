@@ -189,14 +189,25 @@ export function createCredentialStore(options: CredentialStoreOptions): Credenti
       throw unavailable('OS key protection returned an unencrypted payload')
     }
 
+    // Declared before the try so the cleanup below can see it even when the
+    // directory creation is what failed.
+    const temporary = `${file}.${randomUUID()}.tmp`
     try {
       mkdirSync(dirname(file), { recursive: true })
       // Write-then-rename so a crash mid-write cannot leave a truncated file
       // that would read as "not configured" on the next launch.
-      const temporary = `${file}.${randomUUID()}.tmp`
       writeFileSync(temporary, serialized, { encoding: 'utf8', mode: 0o600 })
       renameSync(temporary, file)
     } catch (error) {
+      // A failed rename (target locked, disk full) must not leave the sealed
+      // payload behind as a stray `.tmp`: a half-completed rotation would
+      // accumulate copies in the credential directory. Best-effort cleanup must
+      // not mask the error that actually stopped the write.
+      try {
+        rmSync(temporary, { force: true })
+      } catch {
+        // Nothing useful to do; the original failure is reported below.
+      }
       if (error instanceof AppErrorException) throw error
       throw unavailable(
         `Could not write the credential file: ${error instanceof Error ? error.message : String(error)}`,

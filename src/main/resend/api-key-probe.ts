@@ -23,8 +23,34 @@ export interface ProbeOutcome {
   } | null
 }
 
-/** Injectable call so the mapping is unit-testable without the network. */
-export type ProbeCall = (apiKey: string) => Promise<ProbeOutcome>
+/**
+ * How long verification may take before it is reported as a timeout.
+ *
+ * `docs/v1-scope.md` §8 lists 超时 under `NETWORK_ERROR`, and onboarding has no
+ * cancel button: without a bound the form would sit on "正在验证…" indefinitely
+ * when a connection is black-holed. Ten seconds is far above a healthy Resend
+ * round trip (measured well under one second) while still bounded.
+ */
+export const DEFAULT_PROBE_TIMEOUT_MS = 10_000
+
+export interface ApiKeyProbeOptions {
+  /** Overrides {@link DEFAULT_PROBE_TIMEOUT_MS}; tests use a small value. */
+  timeoutMs?: number
+}
+
+/** Cancellation handle passed to the injectable call. */
+export interface ProbeCallOptions {
+  signal?: AbortSignal
+}
+
+/**
+ * Injectable call so the mapping is unit-testable without the network. It
+ * receives an `AbortSignal` so the real SDK call can be cancelled on timeout.
+ */
+export type ProbeCall = (
+  apiKey: string,
+  options?: ProbeCallOptions,
+) => Promise<ProbeOutcome>
 
 /**
  * Maps a failed Resend call to the user-visible error code from
@@ -102,14 +128,42 @@ function isTransportFailure(error: unknown): boolean {
  * route, timeout) must surface as `NETWORK_ERROR`, never as `AUTH_INVALID` —
  * otherwise a user on a flaky connection is told their key is wrong and may
  * rotate a perfectly good key.
+ *
+ * The timeout is enforced twice, deliberately: the signal cancels the real HTTP
+ * request so no socket stays open, and `Promise.race` bounds an injected call
+ * that ignores its signal. The latter is what makes the guarantee testable.
  */
-export function createApiKeyProbe(call: ProbeCall): ApiKeyProbe {
+export function createApiKeyProbe(
+  call: ProbeCall,
+  options: ApiKeyProbeOptions = {},
+): ApiKeyProbe {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS
+
   return {
     async verify(apiKey) {
+      const controller = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | undefined
       let outcome: ProbeOutcome
       try {
-        outcome = await call(apiKey)
+        outcome = await Promise.race([
+          call(apiKey, { signal: controller.signal }),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+              controller.abort()
+              reject(
+                new AppErrorException(
+                  'NETWORK_ERROR',
+                  'Resend did not respond in time. Check the connection and try again.',
+                ),
+              )
+            }, timeoutMs)
+            timer.unref?.()
+          }),
+        ])
       } catch (error) {
+        // The timeout already carries a typed code; every other cause still has
+        // to be classified so a network problem never reads as a bad key.
+        if (error instanceof AppErrorException) throw error
         if (isTransportFailure(error)) {
           throw new AppErrorException(
             'NETWORK_ERROR',
@@ -120,6 +174,8 @@ export function createApiKeyProbe(call: ProbeCall): ApiKeyProbe {
           'UNKNOWN_ERROR',
           `Verification failed: ${error instanceof Error ? error.message : String(error)}`,
         )
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
       }
       if (outcome.error !== null && outcome.error !== undefined) {
         throw mapProbeFailure(outcome.error.statusCode, outcome.error.message)

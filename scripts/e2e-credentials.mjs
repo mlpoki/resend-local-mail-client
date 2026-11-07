@@ -45,6 +45,78 @@ const { record, finish } = createResults()
 const realKey = loadLocalKey()
 const bogusKey = 're_BOGUS_KEY_0000000000000000'
 
+// ------------------------------------------------------- credential helpers
+
+/**
+ * Sets a key through the real IPC channel and returns the parsed envelope.
+ *
+ * A transport failure is not a verdict on the key: Resend may simply not have
+ * been reached. Only those are retried, so a genuinely rejected key costs one
+ * attempt while an intermittent connection no longer fails the acceptance run.
+ */
+async function setCredential(key) {
+  const raw = await handle.cdp.evaluate(`
+    (async () => {
+      const result = await window.api.credential.set({ apiKey: ${JSON.stringify(key)} });
+      return JSON.stringify(result);
+    })()
+  `)
+  return JSON.parse(raw)
+}
+
+async function setCredentialRetryingTransport(key) {
+  let parsed = await setCredential(key)
+  for (
+    let attempt = 0;
+    attempt < 2 && parsed?.ok === false && parsed.error?.code === 'NETWORK_ERROR';
+    attempt += 1
+  ) {
+    await sleep(1200)
+    parsed = await setCredential(key)
+  }
+  return parsed
+}
+
+/** Types a key into the real onboarding form and submits it. */
+async function submitOnboarding(key) {
+  await handle.cdp.evaluate(`
+    (() => {
+      const input = document.querySelector('#api-key');
+      input.value = ${JSON.stringify(key)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.closest('form').requestSubmit();
+      return true;
+    })()
+  `)
+}
+
+/**
+ * Waits for an inline error that satisfies `predicate`.
+ *
+ * A network error is retried in place rather than asserted: the form keeps the
+ * typed key, so a transient outage is recovered by submitting again. Only the
+ * caller's expected copy ends the wait, which keeps the assertion about the key
+ * and not about the network.
+ */
+async function waitForOnboardingError(predicate, what, timeoutMs = 45000) {
+  return waitFor(
+    async () => {
+      const text = await handle.cdp.evaluate(
+        `document.querySelector('[data-testid="onboarding-error"]')?.textContent?.trim() ?? ''`,
+      )
+      if (text.length > 0 && predicate(text)) return text
+      if (text.includes('连不上 Resend')) {
+        await sleep(1200)
+        await handle.cdp.evaluate(
+          `document.querySelector('#onboarding-title').closest('form').requestSubmit(); true`,
+        )
+      }
+      return null
+    },
+    { timeoutMs, what },
+  )
+}
+
 // ------------------------------------------------------------------------ main
 
 const profileDir = mkdtempSync(join(tmpdir(), 'resend-e2e-'))
@@ -80,14 +152,17 @@ try {
     initialStatus,
   )
 
+  // ---- empty key (A-11 requires an inline error for it) --------------------
+  await submitOnboarding('')
+  const emptyError = await waitForOnboardingError(
+    (text) => text.includes('请先粘贴'),
+    'the inline error for an empty key',
+    10000,
+  )
+  record('空 Key 有内联提示', emptyError.includes('请先粘贴'), emptyError)
+
   // ---- rejected key --------------------------------------------------------
-  const bogus = await handle.cdp.evaluate(`
-    (async () => {
-      const result = await window.api.credential.set({ apiKey: ${JSON.stringify(bogusKey)} });
-      return JSON.stringify(result);
-    })()
-  `)
-  const bogusParsed = JSON.parse(bogus)
+  const bogusParsed = await setCredentialRetryingTransport(bogusKey)
   record(
     '无效 Key 返回 AUTH_INVALID',
     bogusParsed.ok === false && bogusParsed.error?.code === 'AUTH_INVALID',
@@ -104,30 +179,10 @@ try {
   )
 
   // The inline message is what the user actually sees, so drive the real form.
-  await handle.cdp.evaluate(`
-    (() => {
-      const input = document.querySelector('#api-key');
-      input.value = ${JSON.stringify(bogusKey)};
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      return true;
-    })()
-  `)
-  const inlineText = await waitFor(
-    async () => {
-      await handle.cdp.evaluate(
-        `document.querySelector('#onboarding-title').closest('form').requestSubmit(); true`,
-      )
-      return waitFor(
-        async () => {
-          const text = await handle.cdp.evaluate(
-            `document.querySelector('[data-testid="onboarding-error"]')?.textContent?.trim() ?? ''`,
-          )
-          return text.length > 0 ? text : null
-        },
-        { timeoutMs: 8000, what: 'the inline error' },
-      )
-    },
-    { timeoutMs: 30000, what: 'the inline error after submitting a bad key' },
+  await submitOnboarding(bogusKey)
+  const inlineText = await waitForOnboardingError(
+    (text) => text.includes('Key 无效'),
+    'the inline error after submitting a bad key',
   )
   record('无效 Key 有内联提示', inlineText.includes('Key 无效'), inlineText)
 
@@ -137,13 +192,8 @@ try {
   }
 
   // ---- valid key ----------------------------------------------------------
-  const accepted = await handle.cdp.evaluate(`
-    (async () => {
-      const result = await window.api.credential.set({ apiKey: ${JSON.stringify(realKey)} });
-      return JSON.stringify(result);
-    })()
-  `)
-  const acceptedParsed = JSON.parse(accepted)
+  const acceptedParsed = await setCredentialRetryingTransport(realKey)
+  const accepted = JSON.stringify(acceptedParsed)
   record(
     '真实 Key 通过验证并返回 verified:true',
     acceptedParsed.ok === true && acceptedParsed.data?.verified === true,
@@ -375,25 +425,13 @@ try {
     async () => (await handle.cdp.evaluate(`document.querySelector('#api-key') !== null`)),
     { what: 'the credential form reopened from the guide bar' },
   )
-  await handle.cdp.evaluate(`
-    (() => {
-      const input = document.querySelector('#api-key');
-      input.value = ${JSON.stringify(bogusKey)};
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.closest('form').requestSubmit();
-      return true;
-    })()
-  `)
-  const banner = await waitFor(
-    async () => {
-      const text = await handle.cdp.evaluate(
-        `document.querySelector('[data-testid="onboarding-error"]')?.textContent?.trim() ?? ''`,
-      )
-      return text.length > 0 ? text : null
-    },
-    { timeoutMs: 15000, what: 'the inline error for a rejected key' },
+  await submitOnboarding(bogusKey)
+  const banner = await waitForOnboardingError(
+    (text) => text.includes('Key 无效'),
+    'the inline error for a rejected key',
+    20000,
   )
-  record('运行期 Key 失效给出可见提示', banner.length > 0, banner)
+  record('运行期 Key 失效给出可见提示', banner.includes('Key 无效'), banner)
 } finally {
   if (handle) await stopGracefully(handle).catch(() => {})
   if (keep) {

@@ -43,7 +43,15 @@ export function createCredentialHandlers(deps: CredentialHandlerDeps): IpcHandle
     'credential.status': (): Promise<CredentialStatus> => store.status(),
 
     'credential.clear': (): void => {
-      store.clear()
+      // A failed removal is still a write attempt on the credential file, so it
+      // must leave a `failed` row (§7.9). Recording only the success path made a
+      // lock or permission error invisible in the audit trail.
+      try {
+        store.clear()
+      } catch (error) {
+        auditAction({ action: 'credential.clear', actor: 'user', result: 'failed' })
+        throw error
+      }
       auditAction({ action: 'credential.clear', actor: 'user', result: 'ok' })
     },
 

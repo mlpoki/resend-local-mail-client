@@ -226,7 +226,15 @@ async function smokeLaunch(binary) {
       child.once('exit', done)
       setTimeout(done, 3000)
     })
-    rmSync(profile, { recursive: true, force: true })
+    try {
+      rmSync(profile, { recursive: true, force: true })
+    } catch {
+      // Windows can still hold the profile for a moment after the parent exits
+      // (GPU/renderer teardown). That is not a launch failure: the only thing
+      // this probe decides is whether the binary can start the app. Leaving a
+      // temp directory is harmless; turning that into "no usable binary"
+      // silently aborts the whole acceptance run.
+    }
   }
 }
 

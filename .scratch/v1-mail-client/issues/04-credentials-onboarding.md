@@ -88,3 +88,16 @@ Standards 与 Spec 两轴都指出真问题，已逐条修：
 首次复跑 E2E 时假 Key 一步失败，返回的不是 `AUTH_INVALID` 而是 `UNKNOWN_ERROR: Unable to fetch data…`；同一次运行里紧接着的真实 Key 验证成功，重跑也恢复 26/26。定位到真实 SDK 的边界：**传输失败不会被 reject，而是解析为 `{ statusCode: null, name: 'application_error' }` 的错误对象**，因此 `createApiKeyProbe` 里原有的「call reject → NETWORK_ERROR」分支在真实 SDK 下走不到，断网会落到 `UNKNOWN_ERROR`，让用户去发日志而不是查网络。
 
 修复：`mapProbeFailure` 对 `statusCode === null` 返回 `NETWORK_ERROR`（§8 的「网络错误」语义），并补 2 条断言锁住该形状；映射仍不让网络故障冒充 `AUTH_INVALID`。SDK 的外层 `catch` 连「2xx 但响应体解析失败」也吞成同一形状，二者无法区分；按主导成因（断网）映射，是本处明确接受的取舍。这也意味着网络瞬时失败时 E2E 的「假 Key → AUTH_INVALID」断言本身会失败——那是脚本假设了「请求一定到达 Resend」，不是实现回归。
+
+### 2026-11-07 补测与三处实现缺口
+
+按“哪些还值得测”逐项补，测试确实先抓到了实现问题，不是补一条绿灯用例：
+
+- **验证没有超时。** §8 把「超时」归到 `NETWORK_ERROR`，但 `domains.list()` 没有边界，黑洞连接会让引导页永远停在「正在验证…」。现在 `createApiKeyProbe` 用 `AbortSignal` + `Promise.race` 双重兜底（信号取消真实请求，race 约束忽略信号的注入实现），默认 10 秒，超时映射 `NETWORK_ERROR`；`sdk-probe` 把信号透传给 SDK。
+- **`credential.clear` 失败不写审计。** 原来先 `store.clear()` 再记 `ok`，删文件失败时 §7.9 要求的写操作记录一条都没有。改为失败记 `failed` 再抛，成功记 `ok`。
+- **写盘失败留下密封 `.tmp`。** `renameSync` 失败（目标被占、磁盘满）时临时信封没人删，反复重试会累积。改为 catch 里先尽力 `rmSync(temporary)`，再抛原始 `STORAGE_ERROR`。
+- **渲染层状态没有单测。** 补 `src/renderer/stores/credentials.test.ts`（8 条，放模块旁是因为 `tests/` 的 tsconfig 没有 DOM lib）：首次只读一次、读失败保持旧值、保存后重新读、拒绝时升起横幅且不动已存状态、成功后清横幅、clear 后归零、clear 失败保持、桥缺失不崩。
+- **E2E 两条环境依赖。** 补「空 Key → 内联提示」（A-11 明确要求，原脚本没覆盖）；假 Key / 真实 Key 的直连用例在 `NETWORK_ERROR` 时重试两次，表单内联断言遇到网络文案会重提交，不再把一次断网当成断言失败。
+- **测试基建坑。** `smokeLaunch` 清理探测用临时 profile 时，Windows 仍可能握着文件，`rmSync` 抛 `EPERM` 被当成「没有可用 Electron 二进制」，把整个脚本直接判 0/1。清理改为尽力而为，探测结论只由启动是否成功决定。
+
+门禁：`pnpm typecheck`、`pnpm test`（125 个用例）、`pnpm build`、`pnpm e2e:credentials`（27/27）、`pnpm e2e:credentials:edge`（31/31）。关键断言各做一次负向对照：去掉失败审计行 → 用例失败；去掉 `.tmp` 清理 → 用例失败。
