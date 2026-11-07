@@ -1,30 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { closeDatabase, openDatabase, type MailDatabase } from '../../src/main/db'
-
-const temporaryDirectories: string[] = []
-const opened: MailDatabase[] = []
-
-function freshDatabase(): MailDatabase {
-  const directory = mkdtempSync(join(tmpdir(), 'mail-schema-'))
-  temporaryDirectories.push(directory)
-  const database = openDatabase({ path: join(directory, 'mail.db') })
-  opened.push(database)
-  return database
-}
-
-afterEach(() => {
-  while (opened.length > 0) {
-    const database = opened.pop()
-    if (database !== undefined) closeDatabase(database)
-  }
-  while (temporaryDirectories.length > 0) {
-    const directory = temporaryDirectories.pop()
-    if (directory !== undefined) rmSync(directory, { recursive: true, force: true })
-  }
-})
+import { describe, expect, it } from 'vitest'
+import type { MailDatabase } from '../../src/main/db'
+import { freshDatabase } from './temporary-database'
 
 function now(): string {
   return new Date('2026-11-07T12:00:00.000Z').toISOString()
@@ -50,22 +26,27 @@ function insertEmail(database: MailDatabase, values: { id: string; subject: stri
 }
 
 /**
- * Runs a search the way the app will: match through FTS, then join back to the
- * email. Selecting `subject` straight from `email_fts` would prove nothing —
- * an external-content table reads column values from `received_emails`, so it
- * echoes the live row whether or not the index is in step. Row identity is what
- * the index actually decides.
+ * Asks the FTS index itself which rows it holds.
+ *
+ * Deliberately does *not* join `received_emails` back in: `email_fts` is an
+ * external-content table, so a join would drop a deleted email's row even when
+ * the delete trigger never fired, and the assertion could never fail. Rowids are
+ * returned instead, because for external-content tables the indexed column
+ * values come from the content table rather than from the index.
  */
-function ftsMatches(database: MailDatabase, term: string): string[] {
+function ftsMatches(database: MailDatabase, term: string): number[] {
   const rows = database
-    .prepare(
-      `SELECT r.id AS id
-         FROM email_fts f
-         JOIN received_emails r ON r.rowid = f.rowid
-        WHERE email_fts MATCH ?`,
-    )
-    .all(`"${term}"`) as { id: string }[]
-  return rows.map((row) => row.id).sort()
+    .prepare('SELECT rowid AS rowid FROM email_fts WHERE email_fts MATCH ?')
+    .all(`"${term}"`) as { rowid: number }[]
+  return rows.map((row) => row.rowid).sort()
+}
+
+/** Resolves an email id to the rowid the FTS index keys on. */
+function rowidOf(database: MailDatabase, id: string): number {
+  const row = database.prepare('SELECT rowid AS rowid FROM received_emails WHERE id = ?').get(id) as {
+    rowid: number
+  }
+  return row.rowid
 }
 
 describe('baseline schema', () => {
@@ -188,63 +169,113 @@ describe('baseline schema', () => {
     }
   })
 
-  it('creates the §4 indexes and the FTS maintenance triggers', () => {
+  it('creates exactly the §4 indexes and FTS maintenance triggers', () => {
     const database = freshDatabase()
-    const names = (
-      database
-        .prepare("SELECT name FROM sqlite_master WHERE type IN ('index','trigger') ORDER BY name")
-        .all() as { name: string }[]
-    ).map((row) => row.name)
+    // `sqlite_autoindex_*` entries are the implicit result of PRIMARY KEY and
+    // UNIQUE constraints; only explicit indexes are part of the §4 schema.
+    const namesOf = (type: 'index' | 'trigger'): string[] =>
+      (
+        database
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite\\_autoindex\\_%' ESCAPE '\\' ORDER BY name",
+          )
+          .all(type) as { name: string }[]
+      ).map((row) => row.name)
 
-    expect(names).toEqual(expect.arrayContaining([
-      'idx_received_at',
-      'idx_received_thread',
-      'idx_received_message_id',
-      'idx_recipients_address',
+    // Exact sets, not `arrayContaining`: an added or renamed index/trigger is a
+    // schema deviation and must fail here.
+    expect(namesOf('index')).toEqual([
       'idx_attachments_email',
       'idx_outbound_status',
-    ]))
-    expect(names).toEqual(
-      expect.arrayContaining([
-        'received_emails_ai',
-        'received_emails_ad',
-        'received_emails_au',
-      ]),
-    )
+      'idx_received_at',
+      'idx_received_message_id',
+      'idx_received_thread',
+      'idx_recipients_address',
+    ])
+    expect(namesOf('trigger')).toEqual([
+      'received_emails_ad',
+      'received_emails_ai',
+      'received_emails_au',
+    ])
+  })
+
+  it('builds each index on exactly the §4 columns', () => {
+    const database = freshDatabase()
+    // A name-only check would miss a swapped column order or a missing DESC,
+    // both of which change what the index actually speeds up.
+    const columnsOf = (index: string): string[] =>
+      (
+        database.prepare(`PRAGMA index_xinfo('${index}')`).all() as {
+          name: string | null
+          desc: number
+          key: number
+        }[]
+      )
+        .filter((row) => row.key === 1 && row.name !== null)
+        .map((row) => `${row.name as string}${row.desc === 1 ? ' DESC' : ''}`)
+
+    expect(columnsOf('idx_received_at')).toEqual(['received_at DESC'])
+    expect(columnsOf('idx_received_thread')).toEqual(['thread_id'])
+    expect(columnsOf('idx_received_message_id')).toEqual(['message_id'])
+    expect(columnsOf('idx_recipients_address')).toEqual(['address', 'email_id'])
+    expect(columnsOf('idx_attachments_email')).toEqual(['email_id'])
+    expect(columnsOf('idx_outbound_status')).toEqual(['status'])
   })
 
   it('indexes subject and search_text into email_fts on insert, update and delete', () => {
     const database = freshDatabase()
 
     insertEmail(database, { id: 'a', subject: 'Invoice for March', searchText: 'please find the invoice attached' })
-    expect(ftsMatches(database, 'Invoice')).toEqual(['a'])
-    expect(ftsMatches(database, 'attached')).toEqual(['a'])
+    const rowid = rowidOf(database, 'a')
+    expect(ftsMatches(database, 'Invoice')).toEqual([rowid])
+    expect(ftsMatches(database, 'attached')).toEqual([rowid])
+    // Trigram tokenizer: a 3-char substring inside a word matches, which the
+    // default `unicode61` tokenizer would not (it only matches whole tokens).
+    expect(ftsMatches(database, 'nvoi')).toEqual([rowid])
+    expect(ftsMatches(database, 'tach')).toEqual([rowid])
     expect(ftsMatches(database, 'receipt')).toEqual([])
 
     database
       .prepare('UPDATE received_emails SET subject = ?, search_text = ? WHERE id = ?')
       .run('Receipt for April', 'here is the receipt', 'a')
-    expect(ftsMatches(database, 'receipt')).toEqual(['a'])
+    expect(ftsMatches(database, 'receipt')).toEqual([rowid])
     expect(ftsMatches(database, 'Invoice')).toEqual([])
     expect(ftsMatches(database, 'attached')).toEqual([])
 
     database.prepare('DELETE FROM received_emails WHERE id = ?').run('a')
+    // The index itself must be empty: the AD trigger has to have removed the
+    // entry, not merely made the content join stop finding it.
     expect(ftsMatches(database, 'receipt')).toEqual([])
+    expect(database.prepare('SELECT COUNT(*) AS n FROM email_fts').get()).toEqual({ n: 0 })
   })
 
-  // Negative control: the assertions above only mean something if a missing
-  // trigger is actually visible to them.
-  it('stops matching once a trigger is dropped', () => {
+  // Negative controls: each assertion above must be able to fail. Dropping the
+  // trigger that maintains the index has to make the corresponding check bite.
+  it('notices a dropped delete trigger through the FTS index itself', () => {
+    const database = freshDatabase()
+    insertEmail(database, { id: 'a', subject: 'Travel receipt', searchText: 'receipt for train' })
+    const rowid = rowidOf(database, 'a')
+    expect(ftsMatches(database, 'receipt')).toEqual([rowid])
+
+    database.exec('DROP TRIGGER received_emails_ad')
+    database.prepare('DELETE FROM received_emails WHERE id = ?').run('a')
+
+    // The row is gone from the content table, but the index still holds it.
+    expect(database.prepare('SELECT COUNT(*) AS n FROM received_emails').get()).toEqual({ n: 0 })
+    expect(ftsMatches(database, 'receipt')).toEqual([rowid])
+  })
+
+  it('notices a dropped update trigger', () => {
     const database = freshDatabase()
     insertEmail(database, { id: 'a', subject: 'Invoice for March', searchText: 'attached' })
-    expect(ftsMatches(database, 'Invoice')).toEqual(['a'])
+    const rowid = rowidOf(database, 'a')
+    expect(ftsMatches(database, 'Invoice')).toEqual([rowid])
 
     database.exec('DROP TRIGGER received_emails_au')
     database.prepare('UPDATE received_emails SET subject = ? WHERE id = ?').run('Receipt for April', 'a')
 
-    // With the mirror trigger gone the index keeps the stale token, which is
-    // exactly the failure the positive test must catch.
-    expect(ftsMatches(database, 'Invoice')).toEqual(['a'])
+    // With the mirror trigger gone the index keeps the stale token.
+    expect(ftsMatches(database, 'Invoice')).toEqual([rowid])
     expect(ftsMatches(database, 'Receipt')).toEqual([])
   })
 

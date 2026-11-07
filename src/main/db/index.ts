@@ -2,7 +2,7 @@ import Database from 'better-sqlite3'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { runMigrations } from './migrate'
-import { MIGRATIONS } from './migrations/0001_baseline'
+import { MIGRATIONS } from './migrations'
 import type { MailDatabase } from './types'
 
 /**
@@ -18,40 +18,49 @@ export interface OpenDatabaseOptions {
   path: string
 }
 
+/** A parsed `sqlite_version()` value. */
+interface SqliteVersion {
+  readonly major: number
+  readonly minor: number
+  readonly patch: number
+}
+
 /**
  * Lowest SQLite that has the FTS5 `trigram` tokenizer, which the search index
  * depends on (`docs/v1-scope.md` §4).
  */
-const MINIMUM_SQLITE_VERSION = [3, 34, 0] as const
+const MINIMUM_SQLITE_VERSION: SqliteVersion = { major: 3, minor: 34, patch: 0 }
+
+function formatVersion(version: SqliteVersion): string {
+  return `${version.major}.${version.minor}.${version.patch}`
+}
+
+function parseVersion(raw: string): SqliteVersion {
+  const [major = 0, minor = 0, patch = 0] = raw
+    .split('.')
+    .map((part) => Number.parseInt(part, 10))
+    .map((part) => (Number.isFinite(part) ? part : 0))
+  return { major, minor, patch }
+}
 
 export class DatabaseVersionError extends Error {
   readonly version: string
 
   constructor(version: string) {
     super(
-      `SQLite ${version} is too old: this build needs ${MINIMUM_SQLITE_VERSION.join('.')} or newer for the FTS5 trigram tokenizer`,
+      `SQLite ${version} is too old: this build needs ${formatVersion(MINIMUM_SQLITE_VERSION)} or newer for the FTS5 trigram tokenizer`,
     )
     this.name = 'DatabaseVersionError'
     this.version = version
   }
 }
 
-function parseVersion(raw: string): readonly [number, number, number] {
-  const parts = raw.split('.').map((part) => Number.parseInt(part, 10))
-  return [
-    Number.isFinite(parts[0]) ? (parts[0] as number) : 0,
-    Number.isFinite(parts[1]) ? (parts[1] as number) : 0,
-    Number.isFinite(parts[2]) ? (parts[2] as number) : 0,
-  ]
-}
-
-function isAtLeast(version: readonly [number, number, number], minimum: readonly [number, number, number]): boolean {
-  for (let index = 0; index < minimum.length; index += 1) {
-    const actual = version[index] as number
-    const wanted = minimum[index] as number
-    if (actual !== wanted) return actual > wanted
-  }
-  return true
+function isAtLeast(version: SqliteVersion, minimum: SqliteVersion): boolean {
+  return (
+    version.major > minimum.major ||
+    (version.major === minimum.major &&
+      (version.minor > minimum.minor || (version.minor === minimum.minor && version.patch >= minimum.patch)))
+  )
 }
 
 /** Reads `sqlite_version()` and rejects a build too old for the search index. */
@@ -60,6 +69,39 @@ export function assertSupportedSqlite(database: MailDatabase): string {
   const version = row.version
   if (!isAtLeast(parseVersion(version), MINIMUM_SQLITE_VERSION)) throw new DatabaseVersionError(version)
   return version
+}
+
+export class FtsUnavailableError extends Error {
+  constructor(reason: string) {
+    super(`This SQLite build cannot back the search index: ${reason}`)
+    this.name = 'FtsUnavailableError'
+  }
+}
+
+/**
+ * Proves FTS5 with the trigram tokenizer actually works before any migration
+ * needs it (`docs/v1-implementation-spec.md` A-05).
+ *
+ * A version check alone is not enough: FTS5 is a compile-time option, so a build
+ * can report 3.45 and still lack it. The probe runs on a throwaway temp table
+ * that is dropped again, so it leaves no trace in `sqlite_master`.
+ */
+export function assertFtsAvailable(database: MailDatabase): void {
+  let created = false
+  try {
+    database.exec("CREATE VIRTUAL TABLE temp.__fts_probe USING fts5(body, tokenize='trigram')")
+    created = true
+    database.exec("INSERT INTO temp.__fts_probe (body) VALUES ('trigram probe')")
+    const hit = database.prepare("SELECT COUNT(*) AS n FROM temp.__fts_probe WHERE body MATCH ?").get('"igr"') as {
+      n: number
+    }
+    if (hit.n !== 1) throw new FtsUnavailableError('FTS5 matched nothing for a known trigram substring')
+  } catch (error) {
+    if (error instanceof FtsUnavailableError) throw error
+    throw new FtsUnavailableError(error instanceof Error ? error.message : String(error))
+  } finally {
+    if (created) database.exec('DROP TABLE temp.__fts_probe')
+  }
 }
 
 /**
@@ -73,10 +115,13 @@ export function openDatabase(options: OpenDatabaseOptions): MailDatabase {
   const database = new Database(options.path)
   try {
     assertSupportedSqlite(database)
+    assertFtsAvailable(database)
     // WAL keeps reads available while a sync batch writes. `foreign_keys` is
     // per-connection, so it has to be set on every open, not baked into a file.
     database.pragma('journal_mode = WAL')
     database.pragma('foreign_keys = ON')
+    // better-sqlite3 already defaults to 5000 ms; stated here so the lock-wait
+    // budget is a deliberate choice rather than an inherited default.
     database.pragma('busy_timeout = 5000')
     runMigrations(database, { migrations: MIGRATIONS })
     return database

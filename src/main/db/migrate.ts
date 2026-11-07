@@ -9,8 +9,6 @@ export interface Migration {
   readonly up: (database: MailDatabase) => void
 }
 
-export { SCHEMA_META_DDL }
-
 const LEDGER_PREFIX = 'migration:'
 
 function ledgerKey(id: string): string {
@@ -26,7 +24,6 @@ function appliedIds(database: MailDatabase): Set<string> {
 
 export interface RunMigrationsOptions {
   readonly migrations?: readonly Migration[]
-  readonly now?: () => Date
 }
 
 export interface MigrationResult {
@@ -46,7 +43,6 @@ export function runMigrations(
   options: RunMigrationsOptions = {},
 ): MigrationResult {
   const migrations = options.migrations ?? []
-  const now = options.now ?? (() => new Date())
 
   database.exec(SCHEMA_META_DDL)
   const alreadyApplied = appliedIds(database)
@@ -64,7 +60,7 @@ export function runMigrations(
       migration.up(database)
       database
         .prepare('INSERT INTO schema_meta (key, value) VALUES (?, ?)')
-        .run(ledgerKey(migration.id), now().toISOString())
+        .run(ledgerKey(migration.id), new Date().toISOString())
     })()
     applied.push(migration.id)
   }

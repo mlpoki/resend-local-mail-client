@@ -5,7 +5,7 @@ import type { Migration } from '../migrate'
  * Baseline schema, transcribed from `docs/v1-scope.md` §4 without additions,
  * removals or renames.
  *
- * `email_fts` is a contentless-external FTS5 table over `received_emails`, kept
+ * `email_fts` is an external-content FTS5 table over `received_emails`, kept
  * in step by the three triggers below. The trigram tokenizer needs SQLite ≥ 3.34,
  * which `openDatabase` checks before any migration runs.
  */
@@ -164,6 +164,3 @@ export const baselineMigration: Migration = {
     database.exec(BASELINE_DDL)
   },
 }
-
-/** Every migration, in apply order. */
-export const MIGRATIONS: readonly Migration[] = [baselineMigration]

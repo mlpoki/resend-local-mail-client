@@ -21,9 +21,11 @@ let database: MailDatabase | null = null
 
 /**
  * The archive lives under `userData` (`docs/v1-scope.md` §3); there is no
- * location picker. A failure here is fatal for the session: without a schema
- * every later feature would be operating on nothing, so it is logged and thrown
- * rather than continuing half-initialised.
+ * location picker.
+ *
+ * A failure here is fatal for the session: without a schema every later feature
+ * would be operating on nothing, so it is logged and rethrown. The startup chain
+ * below catches it and exits rather than continuing half-initialised.
  */
 function openArchive(): MailDatabase {
   const path = join(app.getPath('userData'), 'database', 'mail.db')

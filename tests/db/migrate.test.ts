@@ -1,46 +1,61 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import { afterEach, describe, expect, it } from 'vitest'
-import { DatabaseVersionError, assertSupportedSqlite, closeDatabase, openDatabase } from '../../src/main/db'
+import { describe, expect, it } from 'vitest'
+import {
+  DatabaseVersionError,
+  FtsUnavailableError,
+  assertFtsAvailable,
+  assertSupportedSqlite,
+  closeDatabase,
+  openDatabase,
+} from '../../src/main/db'
 import { runMigrations, type Migration } from '../../src/main/db/migrate'
-import { MIGRATIONS } from '../../src/main/db/migrations/0001_baseline'
-
-const temporaryDirectories: string[] = []
-
-function temporaryDatabasePath(): string {
-  const directory = mkdtempSync(join(tmpdir(), 'mail-db-'))
-  temporaryDirectories.push(directory)
-  return join(directory, 'database', 'mail.db')
-}
-
-afterEach(() => {
-  while (temporaryDirectories.length > 0) {
-    const directory = temporaryDirectories.pop()
-    if (directory !== undefined) rmSync(directory, { recursive: true, force: true })
-  }
-})
+import { MIGRATIONS } from '../../src/main/db/migrations'
+import { freshDatabase, temporaryDatabasePath } from './temporary-database'
 
 describe('assertSupportedSqlite', () => {
   it('accepts the bundled version and rejects anything below 3.34', () => {
-    const database = openDatabase({ path: temporaryDatabasePath() })
+    const database = freshDatabase()
+
+    // The bundled SQLite is recent; the guard must pass it rather than
+    // tripping on the sampling path itself.
+    expect(assertSupportedSqlite(database)).toMatch(/^\d+\.\d+\.\d+$/)
+
+    const tooOld = { prepare: () => ({ get: () => ({ version: '3.33.0' }) }) }
+    expect(() => assertSupportedSqlite(tooOld as never)).toThrow(DatabaseVersionError)
+    expect(() => assertSupportedSqlite(tooOld as never)).toThrow('3.33.0')
+
+    // 3.34.0 is the lower bound and must be accepted.
+    const boundary = { prepare: () => ({ get: () => ({ version: '3.34.0' }) }) }
+    expect(assertSupportedSqlite(boundary as never)).toBe('3.34.0')
+  })
+})
+
+describe('assertFtsAvailable', () => {
+  it('proves FTS5 + trigram works and leaves no probe table behind', () => {
+    const database = new Database(':memory:')
 
     try {
-      // The bundled SQLite is recent; the guard must pass it rather than
-      // tripping on the sampling path itself.
-      expect(assertSupportedSqlite(database)).toMatch(/^\d+\.\d+\.\d+$/)
-
-      const tooOld = { prepare: () => ({ get: () => ({ version: '3.33.0' }) }) }
-      expect(() => assertSupportedSqlite(tooOld as never)).toThrow(DatabaseVersionError)
-      expect(() => assertSupportedSqlite(tooOld as never)).toThrow('3.33.0')
-
-      // 3.34.0 is the lower bound and must be accepted.
-      const boundary = { prepare: () => ({ get: () => ({ version: '3.34.0' }) }) }
-      expect(assertSupportedSqlite(boundary as never)).toBe('3.34.0')
+      expect(() => assertFtsAvailable(database)).not.toThrow()
+      const leftover = database
+        .prepare("SELECT name FROM sqlite_master WHERE name LIKE '%fts_probe%' OR name LIKE '__fts_probe%'")
+        .all()
+      expect(leftover).toHaveLength(0)
     } finally {
-      closeDatabase(database)
+      database.close()
     }
+  })
+
+  it('rejects a connection where FTS5 is unavailable', () => {
+    // A stand-in for a build compiled without FTS5: creating the virtual table
+    // is where the missing module surfaces.
+    const withoutFts = {
+      exec: () => {
+        throw new Error('no such module: fts5')
+      },
+    }
+
+    expect(() => assertFtsAvailable(withoutFts as never)).toThrow(FtsUnavailableError)
+    expect(() => assertFtsAvailable(withoutFts as never)).toThrow('no such module: fts5')
   })
 })
 
@@ -56,17 +71,14 @@ describe('runMigrations', () => {
       },
     ]
 
-    try {
-      expect(runMigrations(database, { migrations }).applied).toEqual(['0001_probe'])
-      expect(runMigrations(database, { migrations }).applied).toEqual([])
+    expect(runMigrations(database, { migrations }).applied).toEqual(['0001_probe'])
+    expect(runMigrations(database, { migrations }).applied).toEqual([])
 
-      const ledger = database
-        .prepare("SELECT key FROM schema_meta WHERE key = 'migration:0001_probe'")
-        .all()
-      expect(ledger).toHaveLength(1)
-    } finally {
-      closeDatabase(database)
-    }
+    const ledger = database
+      .prepare("SELECT key FROM schema_meta WHERE key = 'migration:0001_probe'")
+      .all()
+    expect(ledger).toHaveLength(1)
+    database.close()
   })
 
   it('runs the full migration chain twice on the same clean database', () => {
@@ -112,24 +124,20 @@ describe('runMigrations', () => {
       const ledger = database.prepare('SELECT key FROM schema_meta').all()
       expect(ledger).toHaveLength(0)
     } finally {
-      closeDatabase(database)
+      database.close()
     }
   })
 })
 
 describe('openDatabase', () => {
   it('creates the database file, its directory and the required pragmas', () => {
-    const database = openDatabase({ path: temporaryDatabasePath() })
+    const database = freshDatabase()
 
-    try {
-      expect(database.pragma('journal_mode', { simple: true })).toBe('wal')
-      expect(database.pragma('foreign_keys', { simple: true })).toBe(1)
-      const meta = database
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'")
-        .get()
-      expect(meta).toBeDefined()
-    } finally {
-      closeDatabase(database)
-    }
+    expect(database.pragma('journal_mode', { simple: true })).toBe('wal')
+    expect(database.pragma('foreign_keys', { simple: true })).toBe(1)
+    const meta = database
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'")
+      .get()
+    expect(meta).toBeDefined()
   })
 })
