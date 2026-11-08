@@ -2,7 +2,7 @@ import { AppErrorException } from '../../shared/errors'
 import type { Domain } from '../../shared/schemas/domain-types'
 import type { DomainRepository } from '../db/domains.repo'
 import type { DomainProvider } from '../resend/provider'
-import { auditAction as recordAudit, type AuditWriter } from './audit'
+import { auditAction, type AuditWriter } from './audit'
 
 /**
  * The three `domain.*` channels from `docs/v1-scope.md` §5, as one module
@@ -22,7 +22,10 @@ import { auditAction as recordAudit, type AuditWriter } from './audit'
  *    that has not propagated yet is still a *successful* call — DNS propagation
  *    is not an error (issue 01 measured pending → verified within a minute).
  *
- * Every write is audited (§7.9).
+ * Every write is audited (§7.9), including the mirror-sync that `list` performs:
+ * a refresh inserts or updates `domains` rows, and §7.9 is a security invariant
+ * ("违反任意一条即为缺陷"), not a preference about noise. The row is `actor: 'system'`
+ * because the user did not choose the content — Resend did.
  */
 export interface DomainServiceDeps {
   /**
@@ -84,20 +87,42 @@ export function createDomainService(deps: DomainServiceDeps): DomainService {
     return typeof deps.provider === 'function' ? deps.provider() : deps.provider
   }
 
-  /** Writes an audit row; a failure becomes a warning, never a lost action. */
-  function auditAction(entry: Parameters<typeof recordAudit>[2]): void {
-    recordAudit(audit, logger, entry)
-  }
-
   return {
     async list() {
       const provider = await providerOf()
-      const domains = await provider.listDomains()
+      let domains
+      try {
+        domains = await provider.listDomains()
+      } catch (error) {
+        // A failed refresh wrote nothing, but it is still the outcome of the
+        // action §7.9 asks to record.
+        auditAction(audit, logger, {
+          action: 'domain.refresh',
+          actor: 'system',
+          result: 'failed',
+        })
+        throw error
+      }
       // Upsert, do not replace: a domain that disappeared in Resend is kept
       // locally, because sender identities and mail reference it. §5 has no
       // removal channel in this ticket, so deleting rows here would break
       // foreign keys for no user-visible benefit.
-      return domains.map((domain) => repository.upsert(domain))
+      //
+      // `reconcile` (rather than a bare loop of upserts) additionally forgets
+      // cached display detail for ids this complete listing no longer contains,
+      // which is the one place that can be known: a single upsert must never
+      // prune, or it would delete live entries.
+      const stored = repository.reconcile(domains)
+      // The mirror-sync is a write, so it is audited. `target` records how many
+      // domains the sync touched rather than which ones: the ids are already in
+      // `domains`, and the audit table is not a second copy of it.
+      auditAction(audit, logger, {
+        action: 'domain.refresh',
+        actor: 'system',
+        target: `${String(stored.length)} domain(s)`,
+        result: 'ok',
+      })
+      return stored
     },
 
     async create(command) {
@@ -112,7 +137,7 @@ export function createDomainService(deps: DomainServiceDeps): DomainService {
         // nothing to show the user.
         created = await provider.createDomain({ name, receive: true })
       } catch (error) {
-        auditAction({
+        auditAction(audit, logger, {
           action: 'domain.create',
           actor: 'user',
           target: name,
@@ -122,7 +147,7 @@ export function createDomainService(deps: DomainServiceDeps): DomainService {
       }
 
       const stored = repository.upsert(created)
-      auditAction({ action: 'domain.create', actor: 'user', target: name, result: 'ok' })
+      auditAction(audit, logger, { action: 'domain.create', actor: 'user', target: name, result: 'ok' })
       return stored
     },
 
@@ -140,7 +165,7 @@ export function createDomainService(deps: DomainServiceDeps): DomainService {
       try {
         verified = await provider.verifyDomain(existing.resendDomainId)
       } catch (error) {
-        auditAction({
+        auditAction(audit, logger, {
           action: 'domain.verify',
           actor: 'user',
           target: existing.name,
@@ -150,7 +175,7 @@ export function createDomainService(deps: DomainServiceDeps): DomainService {
       }
 
       const stored = repository.upsert(verified)
-      auditAction({ action: 'domain.verify', actor: 'user', target: existing.name, result: 'ok' })
+      auditAction(audit, logger, { action: 'domain.verify', actor: 'user', target: existing.name, result: 'ok' })
       return stored
     },
   }

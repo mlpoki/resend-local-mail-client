@@ -237,36 +237,28 @@ describe('domain repository · display detail', () => {
     expect(domain?.region).toBeNull()
   })
 
-  it('stops carrying detail for a domain that is no longer a row', () => {
-    // The cache is pruned on read, so a long session cannot accumulate one entry
-    // per domain ever seen. The observable consequence: after the row is gone and
-    // the cache has been pruned, a lookup for that id reports no detail instead
-    // of resurrecting a stale one.
-    //
-    // This is asserted through `list()` + a fresh read path rather than through a
-    // re-upsert: a re-upsert would overwrite the stale entry anyway, which is how
-    // an earlier version of this test passed with the pruning deleted.
+  it('forgets detail for a domain that a complete listing no longer contains', () => {
+    // `reconcile` is the only place that can know an id is gone: it sees the whole
+    // account. A single upsert must never prune, or it would delete live entries.
     const database = freshDatabase('mail-domains-')
     const repo = createDomainRepository({ database })
     repo.upsert(providerDomain({ resendDomainId: 'rd-1', name: 'a.test' }))
     repo.upsert(providerDomain({ resendDomainId: 'rd-2', name: 'b.test' }))
 
-    database.prepare('DELETE FROM domains WHERE resend_domain_id = ?').run('rd-2')
-    const listed = repo.list()
-    expect(listed.map((domain) => domain.resendDomainId)).toEqual(['rd-1'])
+    // A listing that only reports rd-1: rd-2's row is kept (identities reference
+    // it) but its cached detail is dropped.
+    repo.reconcile([providerDomain({ resendDomainId: 'rd-1', name: 'a.test' })])
 
-    // Re-insert the same Resend id directly, bypassing the cache, so the row is
-    // back while the cache has had its chance to forget it.
-    database
-      .prepare(
-        `INSERT INTO domains (id, resend_domain_id, domain_name, purpose, can_send, can_receive,
-                              status, dns_snapshot, last_checked_at, created_at, updated_at)
-         VALUES ('local-b2', 'rd-2', 'b.test', 'sending', 0, 0, 'verified', NULL, NULL, ?, ?)`,
-      )
-      .run('2026-11-07T12:00:00.000Z', '2026-11-07T12:00:00.000Z')
-
-    // No upsert for rd-2 happened after the prune, so any detail here would have
-    // to be leftover cache — exactly the leak the pruning removes.
+    expect(repo.findByResendId('rd-2')).not.toBeNull()
     expect(repo.findByResendId('rd-2')?.rawStatus).toBeNull()
+    expect(repo.findByResendId('rd-1')?.rawStatus).toBe('verified')
+  })
+
+  it('keeps detail when a reconcile still contains the domain', () => {
+    const repo = repository()
+    repo.upsert(providerDomain({ resendDomainId: 'rd-1', name: 'a.test' }))
+    repo.reconcile([providerDomain({ resendDomainId: 'rd-1', name: 'a.test', status: 'pending' })])
+
+    expect(repo.findByResendId('rd-1')?.rawStatus).toBe('pending')
   })
 })

@@ -288,6 +288,57 @@ describe('domain service · verify', () => {
   })
 })
 
+describe('domain service · the refresh is audited', () => {
+  it('records the mirror-sync that list() performs', async () => {
+    // §7.9 is a security invariant: "所有写操作落 audit_logs". A list refresh
+    // inserts or updates `domains` rows, so it is a write — the earlier version
+    // claimed every write was audited while skipping exactly this one.
+    const { service, auditRows } = makeService()
+
+    await service.list()
+
+    expect(auditRows).toEqual([
+      {
+        action: 'domain.refresh',
+        actor: 'system',
+        target: '0 domain(s)',
+        result: 'ok',
+      },
+    ])
+  })
+
+  it('records how many domains the refresh touched', async () => {
+    const provider = createFakeProvider({
+      seed: [
+        { resendDomainId: 'rd-a', name: 'a.test', status: 'verified' },
+        { resendDomainId: 'rd-b', name: 'b.test', status: 'pending' },
+      ],
+    })
+    const { service, auditRows } = makeService({ provider })
+
+    await service.list()
+
+    expect(auditRows.at(-1)).toMatchObject({ action: 'domain.refresh', target: '2 domain(s)' })
+  })
+
+  it('records a failed refresh, which wrote nothing but is still the action', async () => {
+    const provider = createFakeProvider({
+      failNext: { statusCode: null, name: 'application_error', message: 'offline' },
+    })
+    const { service, auditRows } = makeService({ provider })
+
+    await expect(service.list()).rejects.toThrow()
+    expect(auditRows.at(-1)).toMatchObject({ action: 'domain.refresh', result: 'failed' })
+  })
+
+  it('leaves an audit row for every write a create performs too', async () => {
+    const { service, auditRows } = makeService()
+    await service.create({ name: 'new.example.test' })
+
+    expect(auditRows.map((entry) => entry.action)).toEqual(['domain.create'])
+  })
+})
+
 describe('domain service · audit failures', () => {
   it('does not lose a successful create because the audit row failed', async () => {
     // Same rule as the credential path: the user asked for the domain and Resend

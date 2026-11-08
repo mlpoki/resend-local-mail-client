@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { MailDatabase } from '../db'
+import type { Logger } from '../log'
 
 /**
  * `audit_logs` writer for the actions `docs/v1-scope.md` §7.9 requires every
@@ -16,6 +17,7 @@ export type AuditAction =
   | 'credential.set'
   | 'credential.clear'
   | 'domain.create'
+  | 'domain.refresh'
   | 'domain.verify'
 
 export interface AuditEntry {
@@ -78,10 +80,14 @@ export function recordQuietly(writer: AuditWriter | undefined, entry: AuditEntry
   }
 }
 
-/** The slice of a logger this helper needs; avoids importing the whole module. */
-export interface AuditWarnLogger {
-  warn(fields: { module?: string; operation: string; message?: string }): void
-}
+/**
+ * The slice of a logger this helper needs.
+ *
+ * Taken from `Logger` itself rather than re-declared: two shapes for the same
+ * logger would drift the moment `LogFields` gained a field, and the drift would
+ * only show up as a type error in whichever caller was not updated.
+ */
+export type AuditWarnLogger = Pick<Logger, 'warn'>
 
 /**
  * Records an audited action, downgrading a write failure to a warning.

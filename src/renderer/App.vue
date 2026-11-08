@@ -67,15 +67,14 @@ function openCredentialSetup(): void {
 }
 
 /**
- * Opens the domain page, refreshing it first.
+ * Switches to the domain page.
  *
- * The refresh keeps the page equal to the present: the list loaded at startup can
- * be minutes old by the time the user opens it, and DNS state changes outside this
- * app.
+ * The page refreshes itself on mount (`Domains.vue`), so doing it here as well
+ * would fire two requests for one navigation. Startup is covered separately by the
+ * watcher above.
  */
 function openDomains(): void {
   view.value = 'domains'
-  void domains.refresh()
 }
 </script>
 

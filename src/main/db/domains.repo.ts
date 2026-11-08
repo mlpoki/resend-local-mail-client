@@ -47,6 +47,14 @@ interface DomainRow {
 export interface DomainRepository {
   /** Mirrors a provider response into the table; returns the stored domain. */
   upsert(domain: ProviderDomain): Domain
+  /**
+   * Mirrors a full account listing, then forgets display detail for domains that
+   * are no longer in it.
+   *
+   * Separate from repeated `upsert` calls because only a *complete* listing can
+   * say an id is gone; pruning on a single upsert would delete live entries.
+   */
+  reconcile(domains: readonly ProviderDomain[]): Domain[]
   list(): Domain[]
   findById(id: string): Domain | null
   findByResendId(resendDomainId: string): Domain | null
@@ -102,7 +110,6 @@ export function createDomainRepository(options: DomainRepositoryOptions): Domain
   const newId = options.newId ?? (() => randomUUID())
   const database = options.database
 
-
   /**
    * The last raw status and region seen per Resend domain id.
    *
@@ -116,8 +123,11 @@ export function createDomainRepository(options: DomainRepositoryOptions): Domain
    * requirement, because a failed verify shows Resend's message from the live
    * response (`DomainService`/`verifyError`), not from this cache.
    *
-   * `list()` prunes ids that are no longer rows so the cache cannot grow without
-   * bound over a long session.
+   * **Boundedness.** The map has one entry per Resend domain id, and the set of
+   * ids is whatever the account holds — a handful, in practice. Pruning is done by
+   * `upsert`-time reconciliation (see `pruneToAccount`), because `upsert` is what
+   * production actually calls: `DomainService.list()` refreshes row by row through
+   * it and never calls `repository.list()`, so pruning there would be dead code.
    */
   const lastSeen = new Map<string, { status: string; region: string | null }>()
 
@@ -128,6 +138,18 @@ export function createDomainRepository(options: DomainRepositoryOptions): Domain
       rawStatus: seen === undefined ? null : seen.status,
       region: seen === undefined ? null : seen.region,
     }
+  }
+
+  /**
+   * Drops cache entries for domains the last full listing no longer contained.
+   *
+   * Called by `reconcile()`, not by `list()`: `list()` reads the database and is
+   * never used by production, so putting the prune there made it a rule that could
+   * not run. `reconcile` is what `DomainService.list()` calls once per refresh,
+   * with the ids Resend just reported.
+   */
+  function pruneToAccount(liveIds: ReadonlySet<string>): void {
+    for (const id of lastSeen.keys()) if (!liveIds.has(id)) lastSeen.delete(id)
   }
 
   function readRowByResendId(resendDomainId: string): DomainRow | undefined {
@@ -211,12 +233,16 @@ export function createDomainRepository(options: DomainRepositoryOptions): Domain
       return decorate(toDomain(updated))
     },
 
+    reconcile(providerDomains) {
+      const stored = providerDomains.map((domain) => this.upsert(domain))
+      pruneToAccount(new Set(providerDomains.map((domain) => domain.resendDomainId)))
+      return stored
+    },
+
     list() {
       const rows = database
         .prepare('SELECT * FROM domains ORDER BY domain_name ASC')
         .all() as DomainRow[]
-      const live = new Set(rows.map((row) => row.resend_domain_id))
-      for (const id of lastSeen.keys()) if (!live.has(id)) lastSeen.delete(id)
       return rows.map((row) => decorate(toDomain(row)))
     },
 

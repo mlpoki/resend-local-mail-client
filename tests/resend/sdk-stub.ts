@@ -1,26 +1,22 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterAll, describe, expect, it } from 'vitest'
-import { createSdkProvider } from '../../src/main/resend/sdk-provider'
-import { runProviderContract } from './provider-contract.helper'
 
 /**
- * The SDK adapter, held to the *same* contract as the fake (A-08).
+ * A real local HTTP server that answers like the Resend domain API.
  *
- * It talks to a real local HTTP server rather than the network, and to a real
- * `Resend` client rather than a stubbed transport. That combination is the point:
- * request building, response parsing and abort/timeout handling all run for real,
- * so the contract is checked against the SDK's actual behaviour instead of against
- * a double that could agree with a mistaken reading of it.
+ * Used by `contract.test.ts` to drive the *real* `Resend` client without the
+ * network: request building, response parsing and abort handling all run for
+ * real, which is what makes the SDK half of the contract meaningful. A live
+ * account cannot express 429 / unknown-id / a stalled call on demand.
  *
- * The server serves the payload shapes measured on 2026-11-07
+ * The payload shapes are the ones measured on 2026-11-07
  * (`docs/spikes/domain-records.md`), including the awkward parts: `domains.list`
  * carries no records, and a create only returns the Receiving MX when receiving
  * was requested.
  */
 
 /** `domains.list` item shape, as recorded. */
-const VERIFIED_DOMAIN = {
+export const VERIFIED_DOMAIN = {
   id: 'rd-verified',
   name: 'verified.example.test',
   status: 'verified',
@@ -29,7 +25,7 @@ const VERIFIED_DOMAIN = {
   capabilities: { sending: 'enabled', receiving: 'enabled' },
 }
 
-const PENDING_DOMAIN = {
+export const PENDING_DOMAIN = {
   id: 'rd-pending',
   name: 'pending.example.test',
   status: 'pending',
@@ -39,10 +35,12 @@ const PENDING_DOMAIN = {
 }
 
 /**
- * `domains.get` record shapes, as recorded. Note the SPF MX: DNS type MX does not
- * mean "receiving", which is why records are identified by `record`.
+ * `domains.get` record shapes, as recorded.
+ *
+ * Note the SPF MX: DNS type `MX` does not mean "receiving", which is why records
+ * are identified by their `record` field rather than by type.
  */
-const DOMAIN_RECORDS = [
+export const DOMAIN_RECORDS = [
   {
     record: 'DKIM',
     name: 'resend._domainkey.verified',
@@ -101,7 +99,8 @@ const RECEIVING_RECORD = {
   priority: 10,
 }
 
-interface StubOptions {
+export interface StubOptions {
+  /** The account's domains, as `domains.list` reports them. */
   domains: ReadonlyArray<typeof VERIFIED_DOMAIN>
   /** Force one status code + body for every request. */
   force?: { status: number; body: unknown } | undefined
@@ -109,7 +108,7 @@ interface StubOptions {
   hang?: boolean | undefined
 }
 
-interface StubServer {
+export interface StubServer {
   baseUrl: string
   /** Request bodies received by `POST /domains`, for request-shape assertions. */
   created: unknown[]
@@ -135,20 +134,17 @@ function readBody(request: IncomingMessage): Promise<string> {
 }
 
 /**
- * Starts a real HTTP server that answers like the domain API.
+ * Starts a real HTTP server on an ephemeral loopback port.
  *
- * It binds to `127.0.0.1` on an ephemeral port, so parallel test files cannot
- * collide and nothing leaves the machine.
+ * Binding to port 0 keeps parallel test files from colliding and keeps every
+ * request on the machine.
  */
-async function startStub(options: StubOptions): Promise<StubServer> {
+export async function startStub(options: StubOptions): Promise<StubServer> {
   const created: unknown[] = []
 
   const server: Server = createServer((request, response) => {
     void (async () => {
-      if (options.hang === true) {
-        // Hold the socket open without answering; the adapter must time out.
-        return
-      }
+      if (options.hang === true) return
       if (options.force !== undefined) {
         json(response, options.force.body, options.force.status)
         return
@@ -158,8 +154,7 @@ async function startStub(options: StubOptions): Promise<StubServer> {
       const path = url.pathname
 
       if (path === '/domains' && request.method === 'POST') {
-        const body = await readBody(request)
-        const parsed = JSON.parse(body) as {
+        const parsed = JSON.parse(await readBody(request)) as {
           name?: string
           capabilities?: { receiving?: string }
         }
@@ -223,72 +218,3 @@ async function startStub(options: StubOptions): Promise<StubServer> {
       }),
   }
 }
-
-/** Every server started by a case, closed once the file finishes. */
-const servers: StubServer[] = []
-
-async function stub(options: StubOptions): Promise<StubServer> {
-  const started = await startStub(options)
-  servers.push(started)
-  return started
-}
-
-afterAll(async () => {
-  await Promise.all(servers.map((server) => server.close()))
-})
-
-/**
- * Builds the contract's providers lazily.
- *
- * Each contract call needs a *fresh* server, because the rate-limited and hanging
- * variants must not leak into the healthy ones; `startStub` is `async` and the
- * contract interface is synchronous, so the providers are resolved up front here.
- */
-const empty = await stub({ domains: [] })
-const verified = await stub({ domains: [VERIFIED_DOMAIN] })
-const rateLimited = await stub({
-  domains: [],
-  force: {
-    status: 429,
-    body: { statusCode: 429, name: 'rate_limit_exceeded', message: 'Too many requests' },
-  },
-})
-const stalled = await stub({ domains: [], hang: true })
-const twoDomains = await stub({ domains: [VERIFIED_DOMAIN, PENDING_DOMAIN] })
-
-runProviderContract('sdk', {
-  empty: () => createSdkProvider({ apiKey: 're_TEST', baseUrl: empty.baseUrl }),
-  verified: () => createSdkProvider({ apiKey: 're_TEST', baseUrl: verified.baseUrl }),
-  rateLimited: () => createSdkProvider({ apiKey: 're_TEST', baseUrl: rateLimited.baseUrl }),
-  stalled: () => createSdkProvider({ apiKey: 're_TEST', baseUrl: stalled.baseUrl, timeoutMs: 60 }),
-  twoDomains: () => createSdkProvider({ apiKey: 're_TEST', baseUrl: twoDomains.baseUrl }),
-})
-
-describe('sdk provider · create request', () => {
-  it('asks Resend for receiving capability so the MX comes back immediately', async () => {
-    const server = await stub({ domains: [] })
-    const provider = createSdkProvider({ apiKey: 're_TEST', baseUrl: server.baseUrl })
-
-    const created = await provider.createDomain({ name: 'fresh.example.test', receive: true })
-
-    // The wire format is what matters, not the adapter's internal shape: only a
-    // create that asks for receiving returns the MX (measured 2026-11-07).
-    expect(server.created[0]).toMatchObject({
-      name: 'fresh.example.test',
-      capabilities: { sending: 'enabled', receiving: 'enabled' },
-    })
-    expect(created.canReceive).toBe(true)
-    expect(created.records?.some((record) => record.record === 'Receiving')).toBe(true)
-  })
-
-  it('leaves receiving disabled when the caller did not ask for it', async () => {
-    const server = await stub({ domains: [] })
-    const provider = createSdkProvider({ apiKey: 're_TEST', baseUrl: server.baseUrl })
-
-    const created = await provider.createDomain({ name: 'plain.example.test', receive: false })
-
-    expect(server.created[0]).toMatchObject({ capabilities: { receiving: 'disabled' } })
-    expect(created.canReceive).toBe(false)
-    expect((created.records ?? []).some((record) => record.record === 'Receiving')).toBe(false)
-  })
-})

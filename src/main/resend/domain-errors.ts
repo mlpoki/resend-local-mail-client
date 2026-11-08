@@ -36,7 +36,7 @@ export function mapDomainFailure(error: SdkFailureLike): AppErrorException {
   const message =
     error.message !== null && error.message !== undefined && error.message.length > 0
       ? error.message
-      : 'Resend rejected the request'
+      : 'Resend 拒绝了这个请求'
 
   // Measured 2026-11-07, three failures that all report `name: 'validation_error'`:
   //

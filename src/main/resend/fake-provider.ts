@@ -150,7 +150,7 @@ export function createFakeProvider(options: FakeProviderOptions = {}): DomainPro
       throw failure({
         statusCode: null,
         name: 'application_error',
-        message: 'Resend did not respond in time',
+        message: 'Resend 没有在限定时间内响应',
       })
     }
     await new Promise((resolve) => setTimeout(resolve, stallMs))

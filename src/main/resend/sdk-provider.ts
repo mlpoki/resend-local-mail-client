@@ -91,7 +91,7 @@ function assertOk<T>(response: { data: T | null; error: SdkFailure | null }): T 
   if (response.data === null) {
     // The SDK's own typing allows a null body with no error; treat it as a
     // malformed response rather than returning an object full of undefined.
-    throw new AppErrorException('UNKNOWN_ERROR', 'Resend returned an empty response')
+    throw new AppErrorException('UNKNOWN_ERROR', 'Resend 返回了空响应，请重试')
   }
   return response.data
 }
@@ -146,7 +146,7 @@ export function createSdkProvider(options: SdkProviderOptions): DomainProvider {
             reject(
               new AppErrorException(
                 'NETWORK_ERROR',
-                'Resend did not respond in time. Check the connection and try again.',
+                'Resend 没有在限定时间内响应，请检查网络后重试。',
               ),
             )
           }, timeoutMs)

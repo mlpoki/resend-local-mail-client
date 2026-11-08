@@ -388,7 +388,7 @@ try {
       `bar=${String(afterRestart.receivingBar)}`,
     )
     record(
-      '有可收件域名时不显示「没有收件通道」',
+      '有收件通道时不显示「没有收件通道」提示',
       domainsCanReceive ? inbox.receivingBar === false : inbox.receivingBar === true,
       `canReceive=${String(domainsCanReceive)} bar=${String(inbox.receivingBar)}`,
     )

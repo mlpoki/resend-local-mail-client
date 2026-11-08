@@ -82,6 +82,6 @@ describe('domain failure mapping', () => {
   it('substitutes a readable message when Resend sends none', () => {
     expect(
       mapDomainFailure({ statusCode: 422, name: 'validation_error', message: null }).message,
-    ).toBe('Resend rejected the request')
+    ).toBe('Resend 拒绝了这个请求')
   })
 })

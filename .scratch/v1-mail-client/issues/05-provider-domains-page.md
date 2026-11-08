@@ -52,7 +52,13 @@
 
 ### 验收
 
-**门禁全绿**：`pnpm typecheck`、`pnpm test`（29 个文件 / 265 个用例）、`pnpm build`。
+**门禁全绿**：`pnpm typecheck`、`pnpm test`（28 个文件 / 275 个用例）、`pnpm build`。
+
+**A-08 的验收命令现在能跑。** 规格指定的路径是 `tests/resend/contract.test.ts`，
+   初版把它拆成 `fake-provider.test.ts` + `sdk-provider.test.ts`，导致
+   `pnpm vitest run tests/resend/contract.test.ts` 报「No test files found」——**指定的验收
+   跑不起来**。已把两个 provider 合回该路径（共用的期望仍在 `provider-contract.helper.ts`），
+   命令现在 25/25 通过。
 
 **`pnpm smoke`（A-12）三条分支都验过：**
 
@@ -82,16 +88,37 @@
 
 - 把 `inboxGuide` 的 `receiving === false` 分支删掉 → `tests/renderer/inbox-guide.test.ts` 失败 1 例。
 - 把启动时的域名加载删掉 → `pnpm e2e:domains` 19/20，`data-receiving=unknown`。
-- 把 provider 的 `records` 映射改成恒 `[]` → `tests/resend/sdk-provider.test.ts` 失败 4 例。**这条很重要**：真实账号的域名能收件，E2E 走不到「没有收件通道」分支，所以这个状态只能靠单测覆盖，而它恰恰是 A-10 防的那个「显示成暂无来信」。
+- 把 provider 的 `records` 映射改成恒 `[]` → `tests/resend/contract.test.ts` 失败 4 例。
+- 去掉 `list()` 的审计行 → `tests/core/domains.test.ts` 失败 2 例。
+- 去掉 `reconcile` 的缓存剪枝 → `tests/db/domains-repo.test.ts` 失败 1 例。
+  （初版的剪枝测试在删掉剪枝后仍通过，因为重新 upsert 会覆盖旧条目；已重写为绕过缓存的路径。）
+- 关于「没有收件通道」分支：真实账号的域名能收件，E2E 走不到该分支，它只能靠
+  `tests/renderer/inbox-guide.test.ts` 覆盖——而这恰恰是 A-10 防的那个「显示成暂无来信」。
 - E2E 初稿直接调 `window.api.domain.verify` 而非点按钮，结果页面不更新、用例超时。改成点真实按钮后才通过——这暴露出脚本原本没测「页面」，只测了「通道」。
 
 ### 已知偏差与取舍
 
-1. **「显示所需 MX」收窄为「说明 MX 会出现」。** 见上文实测 1。硬规则（§3.3 不得假设 MX 配置、A-10 不得硬编码）优先于票面的字面措辞。**这是本票唯一与票面原文不完全一致的地方。**
+1. **「显示所需 MX 与「去 Resend 开启」」收窄为「说明 MX 会出现」。** 见上文实测 1。
+   硬规则（§3.3 不得假设 MX 配置、A-10 不得硬编码）优先于票面的字面措辞。
+   **缺口要说完整**：checkbox 13 要的是「显示所需 MX **与**『去 Resend 开启』」两件事，实现只做到
+   第二件的一半——`receivingNotice` 告诉用户去 Resend 打开 Receiving，但既没有 MX 值，
+   也没有任何点击跳转（桌面端没有深链，只能文字指路）。这是本票**未完全达成**的一项，
+   不是完整达成后的措辞调整。
+
+   本票与票面不完全一致的地方共 **三处**，不是一处：本节偏差 1（MX 缺一半）、
+   偏差 2（删除只做确认不执行）、偏差 6（Playwright 换 CDP 脚本）以及偏差 5
+   （A-12 缺 Receiving 项）。
 2. **删除域名按钮做了二次确认面板，但不执行删除。** `docs/v1-scope.md` §5 没有 `domain.remove` 通道，而 `技术设计案` §3.3 与 §15.6 要求删除需强确认。这两个要求在本票范围里无法同时满足，故：确认面板真实存在（`data-testid="delete-confirm"`，已被 `isDeleteConfirmationRequired` 与 `deleteConfirmationText` 单测覆盖），确认按钮禁用并引导去 Resend 控制台删除。删除通道留给后续票（ticket 11 的级联要求也需要它）。
 3. **`region` 与原始 `status` 不落库。** §4 的 `domains` 表没有这两列，给两个显示字符串加一次迁移不值得。它们由仓储在内存里记住（每次 upsert 刷新），重启后为空，页面显示为「无」。这是诚实的缺口，下一次刷新即补齐。
 4. **`OpenTracking` / `TrackingCAA` 记录只做展示映射**，不参与任何判断；`recordRowsOf` 对未识别类型原样输出，不隐藏。
-5. **A-10 的验收命令写的是 `pnpm exec playwright test tests/e2e/domains.spec.ts`。** 本机没有 Playwright（与 ticket 04 同一已知偏差），用自写 CDP 脚本 `pnpm e2e:domains` 覆盖同等断言，并已验证断言失败时退码非 0。等 D-07 统一引入 Playwright 时迁移。
+5. **A-12 少了 Spec 要求的 Receiving 项。** `docs/v1-implementation-spec.md` A-12 写的是
+   「Receiving 项按 S-01 结论显示 PASS 或 `pending_verification`」。本票只实现了
+   `domain` 与 `sdk` 两项（`sdk` 本身也是规格之外的增项）。**未实现**，记为偏差而非达成。
+   原因：Receiving 的契约检查依赖 B-02 才落地的 `receiving.list/get` 方法签名，
+   而 A-08 明确把 Receiving 留给 B-02。两者冲突时以 A-08 的范围为准，A-12 的这一项
+   应随 B-02 一起补齐。
+
+6. **A-10 的验收命令写的是 `pnpm exec playwright test tests/e2e/domains.spec.ts`。** 本机没有 Playwright（与 ticket 04 同一已知偏差），用自写 CDP 脚本 `pnpm e2e:domains` 覆盖同等断言，并已验证断言失败时退码非 0。等 D-07 统一引入 Playwright 时迁移。
 
 ### 双轴评审与修复
 
@@ -116,6 +143,35 @@
 2. **`pnpm exec playwright test tests/e2e/domains.spec.ts`。** 与 ticket 04 同一已知偏差：本机没有 Playwright。用 `pnpm e2e:domains` 覆盖同等断言。
 
 **一处自己发现并修的测试弱点：** 冷启动断言最初写成 `bar === !canReceive`。由于 `canReceive` 为真时两边都是 `false`，它在「根本没加载」时也会通过——正是 ticket 03 踩过的「永远通过的断言」。加上 `data-receiving` 后才真正区分：删掉启动加载 → `data-receiving=unknown` → 用例失败（已实测 19/20）。同时也暴露出 E2E 里「真实 Key 保存」会被一次瞬时断网判死，已按 ticket 04 的做法对 `NETWORK_ERROR` 重试。
+
+### 第二轮复核（两轴再审）与修复
+
+第一轮的修复本身被再审了一遍，又抓出几条：
+
+- **`domain.list` 写库却无审计行，注释还写着「Every write is audited」。** §7.9 是安全
+  不变量（「违反任意一条即为缺陷」），而 `list()` 每次 upsert 都会 insert/update。补
+  `domain.refresh` 审计（`actor: 'system'`，因为内容由 Resend 决定，不是用户选择），
+  失败路径也记一行。注释与实现恢复一致。
+- **`lastSeen` 剪枝是死代码。** 剪枝写在 `repository.list()` 里，但生产从不调用它
+  （`DomainService.list()` 走 `reconcile`）。注释声称的「不会无界增长」因此不成立。
+  改为 `reconcile(domains)` 显式剪枝——那是唯一知道「整个账户里没有这个 id」的地方。
+- **打开域名页刷新两次。** `App.vue` 的 `openDomains()` 与 `Domains.vue` 的 `onMounted`
+  各刷一次。去掉前者，页面自己负责。
+- **A-08 的验收命令跑不起来。** 见上。
+- **`scripts/*.ts` 从未被类型检查。** `tsconfig.json` 的 `include` 只有 `spikes/**`、
+  `src/**`、`tests/**`，`smoke.ts` 与 `smoke-lib.ts` 落在外面。已加入 `scripts/**/*.ts`，
+  并用一个故意的类型错误验证它真的被检查（改前不报，改后报）。
+- **`AuditWarnLogger` 重复声明了 `LogFields` 的形状。** 改为 `Pick<Logger, 'warn'>`。
+- **英文错误文案会被原样上屏。** `sdk-provider.ts` 的超时与空响应、`domain-errors.ts`
+  的兜底文案都改中文（`store.create/verify` 直接把 `failure.message` 显示出来）。
+- **`AuditAction` 的 `import { auditAction as recordAudit }` 紧挨同名本地函数。** 删掉包装，
+  直接调用。
+- **`spikes` 证据不可复跑。** §7 的无效 Key 输出原本没有脚本能产生，补了
+  `spikes/domain-key-error-shape.ts`；文档也注明各节引文是节选，脚本还会打印 id 与
+  `cleaned up`。
+
+**仍未采纳：** `purpose` 列的三/四态缺口（加列会破坏 ticket 03 的字段清单，已写成显式
+契约并测试锁定）；Playwright（见偏差 6）。
 
 ### 遗留
 

@@ -1,5 +1,5 @@
 import type { CredentialStore } from '../credentials'
-import { auditAction as recordAudit, type AuditEntry, type AuditWriter } from '../core/audit'
+import { auditAction, type AuditEntry, type AuditWriter } from '../core/audit'
 import type { Logger } from '../log'
 import type { ApiKeyProbe } from '../resend/api-key-probe'
 import type { CredentialSetInput, CredentialSetResult, CredentialStatus } from '../../shared/schemas/credential'
@@ -27,11 +27,6 @@ export interface CredentialHandlerDeps {
 export function createCredentialHandlers(deps: CredentialHandlerDeps): IpcHandlerMap {
   const { store, probe, audit, logger } = deps
 
-  /** Records the audit row, surfacing but not raising a write failure. */
-  function auditAction(entry: AuditEntry): void {
-    recordAudit(audit, logger, entry)
-  }
-
   return {
     'credential.status': (): Promise<CredentialStatus> => store.status(),
 
@@ -42,10 +37,10 @@ export function createCredentialHandlers(deps: CredentialHandlerDeps): IpcHandle
       try {
         store.clear()
       } catch (error) {
-        auditAction({ action: 'credential.clear', actor: 'user', result: 'failed' })
+        auditAction(audit, logger, { action: 'credential.clear', actor: 'user', result: 'failed' })
         throw error
       }
-      auditAction({ action: 'credential.clear', actor: 'user', result: 'ok' })
+      auditAction(audit, logger, { action: 'credential.clear', actor: 'user', result: 'ok' })
     },
 
     'credential.set': async (input): Promise<CredentialSetResult> => {
@@ -56,11 +51,11 @@ export function createCredentialHandlers(deps: CredentialHandlerDeps): IpcHandle
       try {
         await probe.verify(apiKey)
       } catch (error) {
-        auditAction({ action: 'credential.set', actor: 'user', result: 'failed' })
+        auditAction(audit, logger, { action: 'credential.set', actor: 'user', result: 'failed' })
         throw error
       }
       await store.save(apiKey)
-      auditAction({ action: 'credential.set', actor: 'user', result: 'ok' })
+      auditAction(audit, logger, { action: 'credential.set', actor: 'user', result: 'ok' })
       return { verified: true }
     },
   }

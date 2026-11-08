@@ -5,15 +5,18 @@
 - 实测日期：2026-11-07（§1–§3）、2026-11-08（§4）
 - 账户域：`ml.mlpoclose.asia`（区域 `ap-northeast-1`），下称「本账户」
 - 走真实 `api.resend.com`，用 `.env.local` 中的 Key（不落盘、不打印）
-- 脚本（可直接复跑，输出即在下方）：
+- 脚本（可直接复跑；下方各节引文为节选，脚本实际还会打印域名 id、逐条记录与
+  `cleaned up` 行）：
   - `pnpm exec tsx spikes/domain-capability-shape.ts` → §1
   - `pnpm exec tsx spikes/domain-receiving-create.ts` → §2
   - `pnpm exec tsx spikes/check-domains.ts` → §3
   - `pnpm exec tsx spikes/domain-receiving-toggle.ts` → §4
   - `pnpm exec tsx spikes/domain-error-shapes.ts` → §5
   - `pnpm exec tsx spikes/domain-name-validation.ts` → §6
+  - `pnpm exec tsx spikes/domain-key-error-shape.ts` → §7
 
-每个脚本都会自建一个随机子域并在 `finally` 中删掉，因此可重复运行且不污染账户。
+除 §7 的脚本（只用假 Key、不建域）外，每个脚本都会自建一个随机子域并在 `finally`
+中删掉，因此可重复运行且不污染账户。
 DNS 记录值是公开数据，故原文打印；Key 始终留在 `process.env`。
 
 ---
@@ -149,13 +152,17 @@ domains.verify(no records): OK (no error)
 
 ## 7. 无效 Key 也是 `validation_error`
 
-2026-11-08 跑 `pnpm smoke` 的负向对照时发现：
+2026-11-08 跑 `pnpm smoke` 的负向对照时发现，随手记下；随后补了可复跑脚本
+`spikes/domain-key-error-shape.ts`（用假 Key，不创建任何东西）。它的输出：
 
 ```text
 list   {"statusCode":400,"message":"API key is invalid","name":"validation_error"}
 get    {"statusCode":400,"message":"API key is invalid","name":"validation_error"}
 verify {"statusCode":400,"message":"API key is invalid","name":"validation_error"}
 ```
+
+（原记录只有结论、没有脚本；评审指出这不是可复跑的实测，故补了上面这个脚本，
+输出逐字与本节一致。）
 
 **这是映射表的关键分歧点。** 三个失败（无效 Key / 域名重名 / 域名格式）共享
 `name: 'validation_error'`，只有状态码不同：
