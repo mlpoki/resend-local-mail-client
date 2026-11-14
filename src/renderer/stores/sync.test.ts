@@ -113,12 +113,14 @@ describe('sync store · a user-initiated run is always visible', () => {
   it('shows progress immediately when the user clicks, however short the round', async () => {
     // Clicking "立即同步" must produce feedback; the suppression above is for the
     // background cadence, not for a deliberate action.
-    let release: (() => void) | null = null
+    // An array of resolvers, not a `let ... | null`: assigning from inside the promise
+    // callback does not narrow for the TS checker, so `release?.()` reads as `never`.
+    const releases: (() => void)[] = []
     const fake = fakeApi(
       async () => report({ state: 'ok' }),
       async () => {
         await new Promise<void>((resolve) => {
-          release = resolve
+          releases.push(resolve)
         })
         return { ok: true as const, data: {} }
       },
@@ -133,7 +135,7 @@ describe('sync store · a user-initiated run is always visible', () => {
     expect(store.busy.value).toBe(true)
     expect(store.report.value?.state).toBe('syncing')
 
-    release?.()
+    releases[0]?.()
     await pending
   })
 
@@ -168,12 +170,12 @@ describe('sync store · resilience', () => {
   })
 
   it('does not start a second run while one is in flight', async () => {
-    let release: (() => void) | null = null
+    const releases: (() => void)[] = []
     const fake = fakeApi(
       async () => report(),
       async () => {
         await new Promise<void>((resolve) => {
-          release = resolve
+          releases.push(resolve)
         })
         return { ok: true as const, data: {} }
       },
@@ -186,7 +188,7 @@ describe('sync store · resilience', () => {
     await store.run()
 
     expect(fake.run).toHaveBeenCalledTimes(1)
-    release?.()
+    releases[0]?.()
     await first
   })
 })
