@@ -59,10 +59,16 @@ export interface MailRepository {
    * "synced", and letting it count would leave it blank until the next daily full
    * scan. Excluding it costs one detail call per retry and is the difference
    * between "retried on the next poll" and "broken for a day".
+   *
+   * **Cost.** This loads every archived id into a `Set` on every round — measured at
+   * 0.2 ms / 1.2 ms / 3.6 ms / 33 ms for 100 / 1k / 10k / 50k rows
+   * (`scripts/bench-watermark.ts`). That is nothing against a 1–2 s round at 10k, and it
+   * stops mattering entirely once the table is large enough that this becomes the
+   * dominant cost — at which point the fix is a windowed query (recent ids only), not a
+   * different watermark. Recording the measurement here so the next person does not have
+   * to re-derive whether it is a problem yet.
    */
   knownIds(): Set<string>
-  /** True when this `resend_email_id` is already archived. */
-  has(resendEmailId: string): boolean
 }
 
 /** One `received_emails` row, as this module reads it back. */
@@ -294,10 +300,6 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
         .prepare("SELECT resend_email_id FROM received_emails WHERE sync_status IN ('complete','partial')")
         .all() as { resend_email_id: string }[]
       return new Set(rows.map((row) => row.resend_email_id))
-    },
-
-    has(resendEmailId) {
-      return findStatement.get(resendEmailId) !== undefined
     },
   }
 }
