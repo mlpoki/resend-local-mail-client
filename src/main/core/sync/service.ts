@@ -153,9 +153,15 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
 
     try {
       const outcome = await runner.run({ full: requested.full === true })
-      // The runner records its own failure in `sync_state`; this only keeps the code
-      // alongside it for the status report.
-      if (outcome.state === 'failed') lastFailureCode = outcome.error?.code ?? 'UNKNOWN_ERROR'
+
+      // The service owns `sync_state`, so it is the one that records the outcome. A
+      // `busy` outcome is not a round at all and must not overwrite the row.
+      if (outcome.state === 'ok') {
+        syncState.recordSuccess({ lastSeenId: outcome.lastSeenId ?? null })
+      } else if (outcome.state === 'failed') {
+        lastFailureCode = outcome.error?.code ?? 'UNKNOWN_ERROR'
+        syncState.recordFailure({ message: outcome.error?.message ?? '同步失败' })
+      }
       return outcome
     } finally {
       runningSince = null
@@ -192,8 +198,14 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
 
       // Four states, in the order that matters to the user: a running round first
       // (something is happening now), then "never tried", then the last outcome.
+      //
+      // `record.status === 'syncing'` also counts as running: it means this process has
+      // a round in flight (`runningSince`) *or* the previous process died mid-round.
+      // "正在同步" is the honest reading either way; reporting it as a failure with no
+      // reason was a claim the app could not support (caught by auditing a real archive
+      // after a hard kill).
       let state: SyncViewState
-      if (runningSince !== null) state = 'syncing'
+      if (runningSince !== null || record.status === 'syncing') state = 'syncing'
       else if (record.lastAttemptAt === null) state = 'idle'
       else if (record.status === 'failed') state = 'failed'
       else state = 'ok'

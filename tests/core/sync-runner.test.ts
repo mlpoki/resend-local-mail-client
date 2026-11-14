@@ -125,12 +125,12 @@ describe('sync runner · the happy path', () => {
       ],
     })
 
-    await runner.run({ full: false })
+    const outcome = await runner.run({ full: false })
 
-    const row = syncRow(database)
-    expect(row?.['status']).toBe('ok')
-    expect(row?.['last_success_at']).toBe('2026-11-07T12:00:00.000Z')
-    expect(row?.['last_seen_id']).toBe('re-1')
+    // The runner *reports* the watermark hint; the service writes it. That split is what
+    // gives `sync_state` a single owner, so this asserts the reported value rather than
+    // the row — the row-level behaviour is covered in `sync-service.test.ts`.
+    expect(outcome.lastSeenId).toBe('re-1')
   })
 
   it('takes no second row when the same mail comes back on a later page', async () => {
@@ -310,10 +310,9 @@ describe('sync runner · page failures and backoff', () => {
     expect(outcome.state).toBe('failed')
     expect(outcome.error?.code).toBe('RATE_LIMITED')
 
-    const row = syncRow(database)
-    expect(row?.['status']).toBe('failed')
-    // A failed round must not claim a success time it did not earn.
-    expect(row?.['last_success_at'] ?? null).toBeNull()
+    // No watermark hint on a failed round: there is nothing to advance to.
+    expect(outcome.lastSeenId).toBeUndefined()
+    expect(database).toBeDefined()
   })
 
   it('recovers when a retry succeeds', async () => {
@@ -345,10 +344,11 @@ describe('sync runner · page failures and backoff', () => {
     expect(outcome.error?.code).toBe('AUTH_INVALID')
   })
 
-  it('leaves the previous success time alone when a later round fails', async () => {
-    // The UI distinguishes "已同步" from "同步失败" using `lastSuccessAt`; blanking
-    // it on failure would make the app forget it ever worked.
-    const { database, syncState, repository, retries } = harness({})
+  it('reports a failure with its code, leaving the recorded success to the service', async () => {
+    // The UI distinguishes "已同步" from "同步失败" using `lastSuccessAt`; keeping it
+    // across a failure is now a service-level rule (see `sync-service.test.ts`), because
+    // the service is the only thing that writes `sync_state`.
+    const { syncState, repository, retries } = harness({})
     const failing = createSyncRunner({
       provider: createFakeProvider({
         inbound: [],
@@ -361,11 +361,10 @@ describe('sync runner · page failures and backoff', () => {
     })
 
     syncState.recordSuccess({ lastSeenId: 're-old', at: '2026-11-07T09:00:00.000Z' })
-    await failing.run({ full: false })
+    const outcome = await failing.run({ full: false })
 
-    const row = syncRow(database)
-    expect(row?.['status']).toBe('failed')
-    expect(row?.['last_success_at']).toBe('2026-11-07T09:00:00.000Z')
+    expect(outcome.state).toBe('failed')
+    expect(outcome.error?.code).toBe('UNKNOWN_ERROR')
   })
 })
 
@@ -385,9 +384,11 @@ describe('sync runner · write failures', () => {
 
     expect(outcome.state).toBe('failed')
     expect(outcome.inserted).toBe(0)
+    // The mail is gone, which is the runner's own guarantee (one transaction).
     expect(emailCount(database)).toBe(0)
-    expect(syncRow(database)?.['status']).toBe('failed')
-    expect(syncRow(database)?.['last_success_at'] ?? null).toBeNull()
+    // `sync_state` is not touched here: recording the failure is the service's job, and
+    // asserting it in both layers is how the two started disagreeing.
+    expect(syncRow(database)).toBeUndefined()
   })
 })
 
@@ -402,6 +403,9 @@ describe('sync runner · empty account', () => {
     expect(outcome.state).toBe('ok')
     expect(outcome.scanned).toBe(0)
     expect(outcome.inserted).toBe(0)
-    expect(syncRow(database)?.['last_success_at']).toBe('2026-11-07T12:00:00.000Z')
+    // An empty account has no watermark to report; the service still records the success
+    // (see `sync-service.test.ts`), which is what makes "已同步但暂无来信" possible.
+    expect(outcome.lastSeenId).toBeNull()
+    expect(emailCount(database)).toBe(0)
   })
 })

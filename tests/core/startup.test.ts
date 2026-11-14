@@ -2,13 +2,15 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { cleanupDatabases, freshDatabase } from '../db/temporary-database'
 import { createMailRepository } from '../../src/main/db/mail.repo'
 import { createSyncStateRepository } from '../../src/main/db/sync-state.repo'
-import { createSyncRunner, type SyncRunner } from '../../src/main/core/sync/runner'
 import { createSyncScheduler } from '../../src/main/core/sync/scheduler'
+import { createSyncService } from '../../src/main/core/sync/service'
 import { createFakeClock } from './fake-clock'
 import { DEFAULT_SETTINGS } from '../../src/shared/settings'
-import { planStartupSync, runStartupSync } from '../../src/main/core/sync/startup'
+import { planStartupSync } from '../../src/main/core/sync/startup'
 import { createFakeProvider, type FakeInboundSeed } from '../../src/main/resend/fake-provider'
 import type { MailDatabase } from '../../src/main/db'
+import type { AppSettings } from '../../src/shared/schemas/settings'
+import { AppErrorException } from '../../src/shared/errors'
 
 /**
  * B-14: what happens when the app comes back after being closed — or killed.
@@ -17,10 +19,12 @@ import type { MailDatabase } from '../../src/main/db'
  * `sync_state='failed'` 时仍重试一轮", plus the manual one: kill the process, add a
  * mail, restart, and it appears within 30 seconds.
  *
- * The decision is split from the action so the three branches are asserted without
- * a provider: {@link planStartupSync} answers which kind of pass to run, and
- * {@link runStartupSync} performs it. The reason for the split is that the *choice*
- * is the interesting part — the run itself is B-02's, already covered.
+ * **What is tested is the composition that ships**, not a helper. An earlier version of
+ * this file drove `runStartupSync`, which the app stopped calling once the scheduler took
+ * over the launch pass — so the suite was green against dead code while the real path
+ * (two racing passes, a bypassed `syncOnLaunch`) had bugs. `index.ts` now does exactly
+ * three things: read `sync_state`, call {@link planStartupSync}, hand the verdict to
+ * `scheduler.start`. These tests reproduce that.
  */
 afterEach(cleanupDatabases)
 
@@ -38,7 +42,17 @@ function mail(overrides: Partial<FakeInboundSeed> = {}): FakeInboundSeed {
   }
 }
 
-function harness(inbound: FakeInboundSeed[], database: MailDatabase = freshDatabase('mail-startup-')) {
+/**
+ * The app's launch wiring, minus Electron.
+ *
+ * Mirrors `src/main/index.ts`'s `startSync`: one `planStartupSync` call whose verdict is
+ * passed to the scheduler, which is the only thing that decides *whether* to run.
+ */
+function launchHarness(
+  inbound: FakeInboundSeed[],
+  options: { syncOnLaunch?: boolean } = {},
+  database: MailDatabase = freshDatabase('mail-startup-'),
+) {
   let counter = 0
   const repository = createMailRepository({
     database,
@@ -49,20 +63,53 @@ function harness(inbound: FakeInboundSeed[], database: MailDatabase = freshDatab
     },
   })
   const syncState = createSyncStateRepository({ database, now: NOW })
-  const runner = createSyncRunner({
-    provider: createFakeProvider({ inbound }),
+  const settings: AppSettings = {
+    ...DEFAULT_SETTINGS,
+    syncOnLaunch: options.syncOnLaunch ?? true,
+    // One tick is enough for a launch test; a short interval would only add noise.
+    pollVisibleSeconds: 600,
+  }
+  const service = createSyncService({
+    provider: async () => createFakeProvider({ inbound }),
     repository,
     syncState,
-    pageSize: 50,
-    retry: async () => {},
+    settings: { get: () => settings, subscribe: () => () => {} },
+    clock: createFakeClock(),
+    now: NOW,
+    mailCount: () => 0,
+    receiving: async () => true,
   })
-  return { database, repository, syncState, runner }
+  const scheduler = service.createScheduler()
+
+  /** Exactly what `index.ts`'s `startSync` does. */
+  function launch(): void {
+    const record = syncState.read()
+    const plan = planStartupSync({ lastSuccessAt: record.lastSuccessAt, status: record.status })
+    scheduler.start({ startupFull: plan.full })
+  }
+
+  return { database, syncState, service, scheduler, launch }
+}
+
+/** Lets the fire-and-forget launch pass settle. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 8; i += 1) await new Promise((resolve) => setImmediate(resolve))
+}
+
+function emailCount(database: MailDatabase): number {
+  return (database.prepare('SELECT COUNT(*) AS n FROM received_emails').get() as { n: number }).n
+}
+
+function stateRow(database: MailDatabase) {
+  return database
+    .prepare("SELECT status, error_message FROM sync_state WHERE resource = 'received_emails'")
+    .get() as { status: string; error_message: string | null } | undefined
 }
 
 describe('startup · choosing the pass', () => {
   it('runs a full scan when there is no success on record', () => {
-    // A first launch, or a launch after every attempt failed: the local id set may
-    // be empty or partial, so the only honest choice is to walk the list.
+    // A first launch, or a launch after every attempt failed: the local id set may be
+    // empty or partial, so the only honest choice is to walk the list.
     expect(planStartupSync({ lastSuccessAt: null, status: 'ok' })).toEqual({
       full: true,
       reason: 'no-watermark',
@@ -70,10 +117,18 @@ describe('startup · choosing the pass', () => {
   })
 
   it('runs a full scan when the previous round failed', () => {
-    // The failed round may have advanced the watermark part-way before dying, so
-    // the gap it left is unknown. §6.1's compensation exists for exactly this.
+    // The failed round may have advanced the watermark part-way before dying, so the gap
+    // it left is unknown. §6.1's compensation exists for exactly this.
     expect(
       planStartupSync({ lastSuccessAt: '2026-11-07T09:00:00.000Z', status: 'failed' }),
+    ).toEqual({ full: true, reason: 'previous-failure' })
+  })
+
+  it('runs a full scan when the previous process died mid-round', () => {
+    // A `syncing` row at startup is a corpse, not a live round: the single-instance lock
+    // means no other process can own the archive.
+    expect(
+      planStartupSync({ lastSuccessAt: '2026-11-07T09:00:00.000Z', status: 'syncing' }),
     ).toEqual({ full: true, reason: 'previous-failure' })
   })
 
@@ -86,199 +141,123 @@ describe('startup · choosing the pass', () => {
 
 describe('startup · performing the pass', () => {
   it('archives the mail that arrived while the app was closed', async () => {
-    // The manual acceptance case: sync, kill, add a mail, restart. The second run
-    // sees a success on record, so it is incremental — and the new mail is found
-    // because the watermark stops only at known ids.
-    const { database, repository, syncState, runner } = harness([mail({ resendEmailId: 're-old' })])
+    // The manual acceptance case: sync, kill, add a mail, restart. The second launch sees
+    // a success on record, so it runs incrementally — and finds the new mail because the
+    // watermark stops only at known ids.
+    const first = launchHarness([mail({ resendEmailId: 're-old' })])
+    first.launch()
+    await settle()
+    expect(emailCount(first.database)).toBe(1)
+    first.scheduler.stop()
 
-    await runner.run({ full: false })
-    expect(database.prepare('SELECT COUNT(*) AS n FROM received_emails').get()).toEqual({ n: 1 })
+    // Same archive, reopened with one more mail on the account.
+    const second = launchHarness(
+      [mail({ resendEmailId: 're-new' }), mail({ resendEmailId: 're-old' })],
+      {},
+      first.database,
+    )
+    second.launch()
+    await settle()
 
-    // A new mail appears "while the app was closed". Same account, one more id.
-    const afterRestart = createSyncRunner({
-      provider: createFakeProvider({
-        inbound: [mail({ resendEmailId: 're-new' }), mail({ resendEmailId: 're-old' })],
-      }),
-      repository,
-      syncState,
-      pageSize: 50,
-      retry: async () => {},
-    })
-
-    const outcome = await runStartupSync({ runner: afterRestart, syncState })
-
-    expect(outcome).toMatchObject({ full: false, inserted: 1, state: 'ok' })
-    expect(database.prepare('SELECT COUNT(*) AS n FROM received_emails').get()).toEqual({ n: 2 })
+    expect(emailCount(second.database)).toBe(2)
+    second.scheduler.stop()
   })
 
-  it('walks the whole list when there is no watermark yet', async () => {
-    // Landed mails but no `sync_state` row — a restored database, or a first run
-    // that died before it could record success. The plan is `full`, and the run has
-    // to respect it rather than doing the cheap pass by default.
-    const { syncState, runner, database } = harness([
+  it('walks the list and records a success when there is no watermark yet', async () => {
+    // Landed mails but no `sync_state` row — a restored database, or a first run that
+    // died before recording success.
+    const harness = launchHarness([
       mail({ resendEmailId: 're-1' }),
       mail({ resendEmailId: 're-2' }),
     ])
-    const requestedFull: boolean[] = []
-    const spying: SyncRunner = {
-      run: async (options) => {
-        requestedFull.push(options?.full === true)
-        return runner.run(options)
-      },
-    }
 
-    const outcome = await runStartupSync({ runner: spying, syncState })
+    harness.launch()
+    await settle()
 
-    expect(outcome.full).toBe(true)
-    expect(requestedFull).toEqual([true])
-    expect(outcome.inserted).toBe(2)
-    expect(database.prepare('SELECT COUNT(*) AS n FROM received_emails').get()).toEqual({ n: 2 })
+    expect(emailCount(harness.database)).toBe(2)
+    expect(stateRow(harness.database)?.status).toBe('ok')
+    harness.scheduler.stop()
   })
-
-  it('is not consulted for the launch switch, because the scheduler owns it', async () => {
-    // This module takes no settings, so it must not read `syncOnLaunch` — a flag
-    // honoured in two places is a flag that will eventually disagree with itself.
-    //
-    // That is also why `runStartupSync` is no longer what launch uses: `index.ts` used
-    // to call it unconditionally, which meant the switch only suppressed the
-    // *scheduler's* pass while the real launch pass ignored it. The integration below
-    // pins the behaviour that actually ships.
-    const { syncState, runner } = harness([mail({ resendEmailId: 're-1' })])
-    let ran = false
-    const spying: SyncRunner = {
-      run: async (options) => {
-        ran = true
-        return runner.run(options)
-      },
-    }
-
-    await runStartupSync({ runner: spying, syncState })
-    expect(ran).toBe(true)
-  })
-
-  it('reports the failure instead of throwing, so startup continues', async () => {
-    // A sync that cannot run (no key, offline) must not stop the app from opening:
-    // the inbox is still readable, and the status bar has to show the failure.
-    const { syncState } = harness([])
-    const failing: SyncRunner = {
-      run: async () => ({
-        inserted: 0,
-        scanned: 0,
-        failed: 0,
-        state: 'failed',
-        error: { code: 'AUTH_INVALID', message: 'no key' },
-      }),
-    }
-
-    const outcome = await runStartupSync({ runner: failing, syncState })
-
-    expect(outcome.state).toBe('failed')
-    expect(outcome.error?.code).toBe('AUTH_INVALID')
-  })
-})
-
-/**
- * The behaviour that actually ships.
- *
- * `index.ts` no longer calls `runStartupSync`; it reads `sync_state`, asks
- * `planStartupSync` which kind of pass to run, and hands that to the scheduler. This
- * suite drives that composition, because the bug it guards against was invisible
- * exactly there: two launch passes raced, and the refused one reported `ok`.
- */
-describe('startup · the launch composition the app uses', () => {
-  function launchHarness(inbound: FakeInboundSeed[], options: { syncOnLaunch: boolean }) {
-    const database = freshDatabase('mail-launch-')
-    let counter = 0
-    const repository = createMailRepository({
-      database,
-      now: NOW,
-      newId: () => {
-        counter += 1
-        return `local-${String(counter)}`
-      },
-    })
-    const syncState = createSyncStateRepository({ database, now: NOW })
-    const runner = createSyncRunner({
-      provider: createFakeProvider({ inbound }),
-      repository,
-      syncState,
-      pageSize: 50,
-      retry: async () => {},
-    })
-    const settings = {
-      get: () => ({ ...DEFAULT_SETTINGS, syncOnLaunch: options.syncOnLaunch }),
-      subscribe: () => () => {},
-    }
-    const clock = createFakeClock()
-    const scheduler = createSyncScheduler({
-      clock,
-      settings,
-      run: async ({ full }) => runner.run({ full }),
-      now: NOW,
-      initialFocus: true,
-    })
-    return { database, syncState, scheduler, clock }
-  }
 
   it('runs exactly one pass at launch, not two', async () => {
-    // The race this replaces: `index.ts` ran `runStartupSync` and then the scheduler,
-    // and the second was refused as busy.
-    const { database, scheduler } = launchHarness([mail({ resendEmailId: 're-1' })], {
-      syncOnLaunch: true,
-    })
+    // The race this replaces: launch ran the compensation *and* started the scheduler, so
+    // the loser was refused and (at the time) reported `ok`.
+    const harness = launchHarness([mail({ resendEmailId: 're-1' })])
+    const runs: boolean[] = []
+    const realRun = harness.service.run.bind(harness.service)
+    harness.service.run = async (options) => {
+      runs.push(options?.full === true)
+      return realRun(options)
+    }
 
-    const record = { lastSuccessAt: null, status: 'ok' as const }
-    const plan = planStartupSync(record)
-    scheduler.start({ startupFull: plan.full })
+    harness.launch()
+    await settle()
 
-    await new Promise((resolve) => setImmediate(resolve))
-    await new Promise((resolve) => setImmediate(resolve))
-
-    expect(database.prepare('SELECT COUNT(*) AS n FROM received_emails').get()).toEqual({ n: 1 })
-    scheduler.stop()
+    expect(runs).toHaveLength(1)
+    harness.scheduler.stop()
   })
 
   it('honours syncOnLaunch off, so the switch controls the pass that matters', async () => {
-    // The old `index.ts` ignored the flag for the launch pass, so a user who turned it
-    // off still got a sync on every launch.
-    const { database, scheduler } = launchHarness([mail({ resendEmailId: 're-1' })], {
-      syncOnLaunch: false,
-    })
+    // The old `index.ts` ignored the flag for the launch pass, so a user who turned it off
+    // still got a sync on every launch.
+    const harness = launchHarness([mail({ resendEmailId: 're-1' })], { syncOnLaunch: false })
 
-    scheduler.start({ startupFull: true })
+    harness.launch()
+    await settle()
 
-    await new Promise((resolve) => setImmediate(resolve))
-    await new Promise((resolve) => setImmediate(resolve))
-
-    expect(database.prepare('SELECT COUNT(*) AS n FROM received_emails').get()).toEqual({ n: 0 })
-    scheduler.stop()
+    expect(emailCount(harness.database)).toBe(0)
+    harness.scheduler.stop()
   })
 
   it('uses the full scan at launch when there is no watermark', async () => {
     // B-14's decision, routed through the one pass the scheduler runs.
-    const { syncState, scheduler } = launchHarness([mail({ resendEmailId: 're-1' })], {
-      syncOnLaunch: true,
-    })
-
-    const plan = planStartupSync(syncState.read())
-    expect(plan.full).toBe(true)
-
+    const harness = launchHarness([mail({ resendEmailId: 're-1' })])
     const fulls: boolean[] = []
-    const spying = createSyncScheduler({
-      clock: createFakeClock(),
-      settings: { get: () => DEFAULT_SETTINGS, subscribe: () => () => {} },
-      run: async ({ full }) => {
-        fulls.push(full)
-        return { inserted: 0, scanned: 0, failed: 0, state: 'ok' as const, error: null }
-      },
-      now: NOW,
-      initialFocus: true,
-    })
-    spying.start({ startupFull: plan.full })
-    await new Promise((resolve) => setImmediate(resolve))
+    const realRun = harness.service.run.bind(harness.service)
+    harness.service.run = async (options) => {
+      fulls.push(options?.full === true)
+      return realRun(options)
+    }
+
+    harness.launch()
+    await settle()
 
     expect(fulls).toEqual([true])
-    spying.stop()
+    harness.scheduler.stop()
+  })
+
+  it('survives a launch pass that cannot run, so the app still opens', async () => {
+    // A sync that cannot start (no key, offline) must not stop the app: the archive it
+    // already has is readable, and the status bar has a state for exactly this.
+    const database = freshDatabase('mail-startup-')
+    const syncState = createSyncStateRepository({ database, now: NOW })
+    const service = createSyncService({
+      // A real `AppErrorException`, not an object with a `code` field: the summary
+      // helper recognises the class, and a duck-typed fake would have asserted a code
+      // the production path can never produce.
+      provider: async () => {
+        throw new AppErrorException('AUTH_INVALID', '还没有配置 API Key')
+      },
+      repository: createMailRepository({ database, now: NOW, newId: () => 'local-1' }),
+      syncState,
+      settings: { get: () => DEFAULT_SETTINGS, subscribe: () => () => {} },
+      clock: createFakeClock(),
+      now: NOW,
+      mailCount: () => 0,
+      receiving: async () => false,
+    })
+    const scheduler = service.createScheduler()
+
+    const record = syncState.read()
+    const plan = planStartupSync({ lastSuccessAt: record.lastSuccessAt, status: record.status })
+    scheduler.start({ startupFull: plan.full })
+    await settle()
+
+    // No mail, but a recorded failure *with a reason* — which is what the bar renders.
+    expect(emailCount(database)).toBe(0)
+    expect(stateRow(database)?.status).toBe('failed')
+    expect(stateRow(database)?.error_message).not.toBeNull()
+    expect((await service.status()).error?.code).toBe('AUTH_INVALID')
     scheduler.stop()
   })
 })

@@ -345,3 +345,114 @@ describe('sync service · wiring', () => {
     expect(typeof createSyncScheduler).toBe('function')
   })
 })
+
+/**
+ * `sync_state` ownership, asserted where the writes actually happen.
+ *
+ * These used to live in the runner suite, which meant two modules both claimed to own
+ * one row. A stub runner that writes nothing is exactly how that showed up: the row
+ * stayed on a stale `failed`.
+ */
+describe('sync service · what the service records', () => {
+  function rawState(database: MailDatabase) {
+    return database
+      .prepare("SELECT * FROM sync_state WHERE resource = 'received_emails'")
+      .get() as Record<string, unknown> | undefined
+  }
+
+  it('records a success with the watermark the runner reported', async () => {
+    const database = freshDatabase('mail-service-')
+    const service = createSyncService({
+      runner: {
+        run: async () => ({
+          inserted: 2,
+          scanned: 2,
+          failed: 0,
+          state: 'ok' as const,
+          error: null,
+          lastSeenId: 're-oldest',
+        }),
+      },
+      syncState: createSyncStateRepository({ database, now: NOW }),
+      settings: { get: () => DEFAULT_SETTINGS, subscribe: () => () => {} },
+      clock: { now: Date.now, setTimeout: () => 0, clearTimeout: () => {} },
+      now: NOW,
+      mailCount: () => 0,
+      receiving: () => Promise.resolve(true),
+    })
+
+    await service.run({ full: false })
+
+    const row = rawState(database)
+    expect(row?.['status']).toBe('ok')
+    expect(row?.['last_seen_id']).toBe('re-oldest')
+    expect(row?.['last_success_at']).toBe('2026-11-07T12:00:00.000Z')
+  })
+
+  it('keeps the previous success time when a later round fails', async () => {
+    // The UI tells "已同步" from "同步失败" by `lastSuccessAt`; blanking it on failure
+    // would make the app forget it ever worked.
+    const database = freshDatabase('mail-service-')
+    const syncState = createSyncStateRepository({ database, now: NOW })
+    syncState.recordSuccess({ lastSeenId: 're-old', at: '2026-11-07T09:00:00.000Z' })
+
+    const service = createSyncService({
+      runner: {
+        run: async () => ({
+          inserted: 0,
+          scanned: 0,
+          failed: 0,
+          state: 'failed' as const,
+          error: { code: 'NETWORK_ERROR', message: 'offline' },
+        }),
+      },
+      syncState,
+      settings: { get: () => DEFAULT_SETTINGS, subscribe: () => () => {} },
+      clock: { now: Date.now, setTimeout: () => 0, clearTimeout: () => {} },
+      now: NOW,
+      mailCount: () => 0,
+      receiving: () => Promise.resolve(true),
+    })
+
+    await service.run({ full: false })
+
+    const row = rawState(database)
+    expect(row?.['status']).toBe('failed')
+    expect(row?.['last_success_at']).toBe('2026-11-07T09:00:00.000Z')
+    expect(row?.['error_message']).toBe('offline')
+  })
+
+  it('does not let a refused round touch the row', async () => {
+    // `busy` is not a round: overwriting the state with it would report a round that
+    // never ran.
+    const database = freshDatabase('mail-service-')
+    const releases: (() => void)[] = []
+    const service = createSyncService({
+      runner: {
+        run: async () => {
+          await new Promise<void>((resolve) => releases.push(resolve))
+          return { inserted: 0, scanned: 0, failed: 0, state: 'ok' as const, error: null }
+        },
+      },
+      syncState: createSyncStateRepository({ database, now: NOW }),
+      settings: { get: () => DEFAULT_SETTINGS, subscribe: () => () => {} },
+      clock: { now: Date.now, setTimeout: () => 0, clearTimeout: () => {} },
+      now: NOW,
+      mailCount: () => 0,
+      receiving: () => Promise.resolve(true),
+    })
+
+    const first = service.run({ full: false })
+    await Promise.resolve()
+    const before = rawState(database)?.['status']
+    const refused = await service.run({ full: false })
+
+    expect(refused.busy).toBe(true)
+    // The in-flight round is running, so the row says `syncing`; the refusal changed
+    // nothing about it.
+    expect(rawState(database)?.['status']).toBe(before)
+
+    releases[0]?.()
+    await first
+  })
+})

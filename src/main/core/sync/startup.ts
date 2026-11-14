@@ -32,8 +32,14 @@ export interface StartupPlan {
 
 export interface StartupInputs {
   lastSuccessAt: string | null
-  /** The previous round's outcome, as `sync_state.status` records it. */
-  status: 'ok' | 'failed'
+  /**
+   * The previous round's outcome, as `sync_state.status` records it.
+   *
+   * `syncing` is a *dead* round here, not a live one: the single-instance lock means no
+   * other process can own the archive, so a row still marked `syncing` at startup is the
+   * corpse of the previous process.
+   */
+  status: 'ok' | 'failed' | 'syncing'
 }
 
 /**
@@ -45,44 +51,25 @@ export interface StartupInputs {
  * threshold in this function at all.
  */
 export function planStartupSync(inputs: StartupInputs): StartupPlan {
-  if (inputs.status === 'failed') return { full: true, reason: 'previous-failure' }
+  // A round that ended in an error, or one that never ended at all, both leave the
+  // watermark in an unknown position — so both need the full compensation scan.
+  if (inputs.status === 'failed' || inputs.status === 'syncing') {
+    return { full: true, reason: 'previous-failure' }
+  }
   if (inputs.lastSuccessAt === null) return { full: true, reason: 'no-watermark' }
   return { full: false, reason: 'watermark' }
 }
 
-export interface RunStartupOptions {
-  runner: SyncRunner
-  syncState: SyncStateRepository
-  logger?: { info(fields: { operation: string; message?: string }): void } | undefined
-}
-
-export interface StartupOutcome extends SyncRunOutcome {
-  /** Whether this pass was a full scan, for the caller's logging and the UI. */
-  full: boolean
-  reason: StartupReason
-}
-
 /**
- * Plans and performs the launch pass.
+ * The launch decision, and nothing else.
  *
- * Returns a `failed` outcome rather than throwing for anything the *runner* reports, so
- * an app that cannot sync still opens — the archive it already has is readable, and the
- * status bar has a state for exactly this.
+ * There is deliberately **no** `runStartupSync` here any more. It existed, it was
+ * bypassed (the app called it unconditionally, ignoring `syncOnLaunch`), and once the
+ * scheduler owned the launch pass the only remaining caller was a test driving dead
+ * code. What ships is: read `sync_state` → `planStartupSync` → hand the verdict to
+ * `scheduler.start({ startupFull })`, which honours `syncOnLaunch` and runs exactly one
+ * pass.
  *
- * It is **not** unconditionally non-throwing: `syncState.read()` and the runner's own
- * pre-flight `recordAttempt()` write happen before the runner's error handling, so a
- * database failure escapes. Callers must attach a `.catch` (the app's startup does);
- * claiming otherwise here would be a promise the code does not keep.
+ * `tests/core/startup.test.ts` drives that composition, not a function that no longer
+ * runs in production.
  */
-export async function runStartupSync(options: RunStartupOptions): Promise<StartupOutcome> {
-  const current = options.syncState.read()
-  const plan = planStartupSync({ lastSuccessAt: current.lastSuccessAt, status: current.status })
-
-  options.logger?.info({
-    operation: 'sync.startup',
-    message: plan.full ? `Full compensation scan (${plan.reason})` : 'Incremental sync',
-  })
-
-  const outcome = await options.runner.run({ full: plan.full })
-  return { ...outcome, full: plan.full, reason: plan.reason }
-}

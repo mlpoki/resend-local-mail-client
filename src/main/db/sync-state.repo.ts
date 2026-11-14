@@ -20,7 +20,21 @@ import type { MailDatabase } from './index'
 /** The resource key for received mail. One value, so a typo is a compile error. */
 export const RECEIVED_EMAILS_RESOURCE = 'received_emails'
 
-export type SyncStatusValue = 'ok' | 'failed'
+/**
+ * How a round's state reads on disk.
+ *
+ * `syncing` exists because the two-value version could not describe a round in flight
+ * honestly. Audit of a real archive caught it: a hard kill mid-round left
+ * `status='failed'` with `error_message=NULL`, which the UI can only report as "failed
+ * for an unknown reason" — a thing it cannot actually know. With three values the row is
+ * always one of:
+ *
+ *  - `syncing` — a round started. Found at startup, it means the last process died
+ *    mid-round (the single-instance lock means no other process can own the archive).
+ *  - `ok` — a round finished.
+ *  - `failed` — a round ended in a caught error, **always** with a message.
+ */
+export type SyncStatusValue = 'ok' | 'failed' | 'syncing'
 
 export interface SyncStateRecord {
   resource: string
@@ -41,7 +55,13 @@ export interface SyncStateOptions {
 
 export interface SyncStateRepository {
   read(): SyncStateRecord
-  /** Stamps `last_attempt_at` and clears any previous error. Called when a round starts. */
+  /**
+   * Marks a round as started: `status = 'syncing'`, fresh `last_attempt_at`, no error.
+   *
+   * Called when a round starts, so the row never sits on a previous `failed` while a new
+   * attempt is running (which is what made a crashed round indistinguishable from a live
+   * one).
+   */
   recordAttempt(): void
   /** Stamps `last_success_at`, `last_attempt_at` and `status = 'ok'`. */
   recordSuccess(input: { lastSeenId?: string | null; at?: string }): void
@@ -76,7 +96,8 @@ function toRecord(row: SyncRow | undefined, resource: string): SyncStateRecord {
     lastSeenId: row.last_seen_id,
     lastSuccessAt: row.last_success_at,
     lastAttemptAt: row.last_attempt_at,
-    status: row.status === 'failed' ? 'failed' : 'ok',
+    status:
+      row.status === 'failed' ? 'failed' : row.status === 'syncing' ? 'syncing' : 'ok',
     errorMessage: row.error_message,
   }
 }
@@ -123,8 +144,10 @@ export function createSyncStateRepository(options: SyncStateOptions): SyncStateR
       write({
         ...current,
         lastAttemptAt: now().toISOString(),
-        // A new attempt supersedes the previous failure: showing a stale error
-        // while a fresh round is running would read as "still broken".
+        // A new attempt supersedes the previous outcome: a stale error while a fresh
+        // round runs reads as "still broken", and leaving `failed` in place made a
+        // crashed round look like a live one.
+        status: 'syncing',
         errorMessage: null,
       })
     },

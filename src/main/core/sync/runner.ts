@@ -106,6 +106,13 @@ export interface SyncRunOutcome {
   state: SyncRunState
   /** Set when `state === 'failed'`: the last error that ended the round. */
   error: { code: string; message: string } | null
+  /**
+   * The `last_seen_id` hint to record on success.
+   *
+   * Reported rather than written so `sync_state` has a single owner; absent on a failed
+   * or refused round.
+   */
+  lastSeenId?: string | null
 }
 
 export interface SyncRunner {
@@ -250,15 +257,23 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
           if (after === null) break
         }
 
-        // Rule 3: a round that finished may advance the state. `lastSeenId` prefers
-        // the oldest *new* id (the deepest the watermark moved); an all-known round
-        // keeps the newest id it saw, which is the best available hint.
-        syncState.recordSuccess({ lastSeenId: oldestNewIdThisRound ?? newestSeenId })
-
-        return { inserted, scanned, failed, state: 'ok', error: null }
+        // The runner **reports** the outcome and does not record it: `sync_state` has one
+        // owner (the service), because a round can be driven from the scheduler, the IPC
+        // channel or a test's stub runner, and every writer of one field is a chance for
+        // the row to disagree with what actually happened.
+        //
+        // `lastSeenId` prefers the oldest *new* id (the deepest the watermark moved); an
+        // all-known round keeps the newest id it saw, which is the best available hint.
+        return {
+          inserted,
+          scanned,
+          failed,
+          state: 'ok',
+          error: null,
+          lastSeenId: oldestNewIdThisRound ?? newestSeenId,
+        }
       } catch (error) {
         const summary = toErrorSummary(error)
-        syncState.recordFailure({ message: summary.message })
         logger?.warn({ operation: 'sync.run.failed', message: summary.message })
         // Per-mail failures are already recorded on their rows; what a caller can
         // act on is the round-level cause, so that is what is returned.
