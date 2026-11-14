@@ -190,6 +190,22 @@ async function main() {
     firstPass.lastSuccessAt,
   )
 
+  // Wait for the launch round to *finish*, not merely for one row to exist: the archive
+  // is filled mail by mail, so asserting "every row has search_text" while the round is
+  // still running reads a half-written state and fails on the row in flight.
+  const settled = await waitFor(
+    async () => {
+      const status = await invoke(app.cdp, 'sync.status')
+      return status?.ok === true && status.data.state !== 'syncing' ? status.data : null
+    },
+    { timeoutMs: 120_000, what: 'the launch round to finish' },
+  )
+  record(
+    'the launch round finished rather than merely started',
+    settled.state === 'ok',
+    `state=${settled.state}`,
+  )
+
   const landed = await waitForMail(profile, 1, 20_000)
   if (landed.counts.emails === 0) {
     record(
@@ -302,9 +318,15 @@ async function main() {
     JSON.stringify(storedMap),
   )
 
-  // Leave the app polling fast again, so the restart check is quick.
+  // Leave the app polling fast again, so the restart check is quick — **both** intervals.
+  //
+  // The clamp test above just stored 1800s for the background interval. Only resetting
+  // `pollVisibleSeconds` left the app polling once every 30 minutes whenever the window
+  // was unfocused (a scripted Electron window usually is), so nothing the UI assertions
+  // wait for ever arrived. That is a test-setup bug, and it read exactly like a product
+  // one: "the sync bar never leaves 正在同步".
   await invoke(app.cdp, 'settings.set', {
-    patch: { pollVisibleSeconds: 10, pollBackgroundSeconds: 60 },
+    patch: { pollVisibleSeconds: 10, pollBackgroundSeconds: 10 },
   })
 
   // --------------------------------------------------------- the two UI states
@@ -398,7 +420,7 @@ async function main() {
     'the clamped settings survive a restart',
     settingsAfterRestart?.ok === true &&
       settingsAfterRestart.data.pollVisibleSeconds === 10 &&
-      settingsAfterRestart.data.pollBackgroundSeconds === 60,
+      settingsAfterRestart.data.pollBackgroundSeconds === 10,
     JSON.stringify(settingsAfterRestart?.data ?? {}),
   )
 
@@ -448,7 +470,9 @@ async function main() {
       )
       return snapshot.tone !== null && snapshot.tone !== 'progress' ? snapshot : null
     },
-    { timeoutMs: 45_000, what: 'the fresh profile sync bar to leave the in-progress state' },
+    // A brand-new profile runs B-14's *full* compensation scan (no watermark), which for
+    // ~31 mails takes ~35s on its own. The budget has to cover a whole round, not a tick.
+    { timeoutMs: 120_000, what: 'the fresh profile sync bar to leave the in-progress state' },
   )
   // On this account a receiving domain exists, so the app must say "已同步" and never
   // "收件通道未开启". The no-channel branch is covered by unit tests because it cannot

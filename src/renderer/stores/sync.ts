@@ -29,6 +29,27 @@ const runInFlight = ref(false)
 /** The last failure from *this* store's own call, which the report may lag behind. */
 const callError = ref<string | null>(null)
 
+/**
+ * When the current `syncing` run started, so a short automatic round can be told from a
+ * long one.
+ *
+ * At the shipped 10-second interval a steady-state round takes 1–2 seconds, which means
+ * the bar would flash "正在同步…" every ten seconds forever — measured on the real
+ * account. That reads as an app that is constantly busy when it is in fact idle between
+ * ticks, so a run only shows as progress once it has lasted long enough to be worth
+ * reporting.
+ */
+let syncingSince: number | null = null
+
+/**
+ * How long a run must last before it is worth showing as progress.
+ *
+ * Comfortably above a steady-state round (1–2 s) and below the first pass on a full
+ * mailbox (~30 s), so routine ticks stay quiet and a genuinely long first sync still
+ * tells the user something is happening.
+ */
+const PROGRESS_AFTER_MS = 3_000
+
 function bridge(): NonNullable<Window['api']> {
   const api = window.api
   if (!api) throw new Error('IPC bridge is unavailable')
@@ -40,7 +61,8 @@ async function refresh(): Promise<void> {
   if (!window.api) return
   reading.value = true
   try {
-    report.value = await callIpc<SyncStatusReport>(() => bridge().sync.status())
+    const next = await callIpc<SyncStatusReport>(() => bridge().sync.status())
+    report.value = suppressBriefProgress(next)
   } catch (failure) {
     // Deliberately no alert here: the sync bar has its own failed state, and the
     // credential banner owns key problems. This is only about *reading* the report.
@@ -48,6 +70,36 @@ async function refresh(): Promise<void> {
   } finally {
     reading.value = false
   }
+}
+
+/**
+ * Hides a `syncing` state that is too short-lived to be worth showing.
+ *
+ * The report is read on a timer, so a round that starts and finishes between two reads
+ * never appears at all; this covers the round that happens to be in flight *at* a read.
+ * When it is suppressed the bar keeps the previous stable state (`ok` / `failed` /
+ * `idle`), because that is still the truth about the last *completed* round.
+ *
+ * A user-initiated run is exempt: it sets `runInFlight`, and clicking "立即同步" should
+ * always produce visible feedback.
+ */
+function suppressBriefProgress(next: SyncStatusReport): SyncStatusReport {
+  if (next.state !== 'syncing') {
+    syncingSince = null
+    return next
+  }
+  if (runInFlight.value) {
+    syncingSince = null
+    return next
+  }
+  if (syncingSince === null) syncingSince = Date.now()
+  if (Date.now() - syncingSince < PROGRESS_AFTER_MS) {
+    // Not worth reporting yet: present the last completed outcome instead.
+    return report.value === null || report.value.state === 'syncing'
+      ? { ...next, state: 'idle' }
+      : { ...next, state: report.value.state }
+  }
+  return next
 }
 
 /**
