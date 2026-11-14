@@ -38,10 +38,35 @@ describe('inbox empty headline', () => {
     expect(inboxEmptyTitle(true, false)).toBe('收件还没开始')
   })
 
-  it('says there is no mail only when the app actually looked', () => {
-    expect(inboxEmptyTitle(true, true)).toBe('这里还没有邮件')
-    // Unknown is not "looked and found nothing", but it is also not "broken": the
-    // neutral headline is correct here because no guide is shown either.
-    expect(inboxEmptyTitle(true, null)).toBe('这里还没有邮件')
+  it('says "已同步，还没有来信" only after a clean pass counted zero', () => {
+    // B-13's second half: this is its own state, and it must read differently from
+    // both "收件还没开始" and "正在同步".
+    expect(inboxEmptyTitle(true, true, 'ok', 0)).toBe('已同步，还没有来信')
+    expect(inboxEmptyTitle(true, true, 'ok', 0)).not.toBe('收件还没开始')
+  })
+
+  it('does not claim emptiness while a pass is still running', () => {
+    // A count of zero during the first pass means "nothing fetched yet", not "no
+    // mail": claiming the latter would be wrong for the next 60 seconds.
+    expect(inboxEmptyTitle(true, true, 'syncing', 0)).toBe('正在同步…')
+    expect(inboxEmptyTitle(true, true, 'idle', 0)).toBe('正在同步…')
+    expect(inboxEmptyTitle(true, true, null, null)).toBe('正在同步…')
+  })
+
+  it('does not claim emptiness after a failed pass', () => {
+    // The count only covers what was fetched; a failed round may have missed mail
+    // entirely, so an empty-looking archive proves nothing.
+    const title = inboxEmptyTitle(true, true, 'failed', 0)
+    expect(title).not.toContain('已同步')
+    expect(title).not.toContain('还没有来信')
+    // And it must be a distinct sentence, not the neutral one: the user needs to know
+    // the last attempt did not succeed.
+    expect(title).toBe('上次同步没成功')
+  })
+
+  it('keeps a neutral headline when the app looked and the count is unknown', () => {
+    // `receiving === null` is "not known", but no guide is shown either, so the
+    // neutral phrasing is the right one.
+    expect(inboxEmptyTitle(true, null)).toBe('正在同步…')
   })
 })

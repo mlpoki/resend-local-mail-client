@@ -20,6 +20,15 @@ const props = defineProps<{
   configured: boolean
   /** `true` = at least one domain canReceive, `false` = none can, `null` = unknown. */
   receiving: boolean | null
+  /**
+   * The last sync round's state, or `null` before the first report.
+   *
+   * The empty headline needs it: "已同步，还没有来信" may only be claimed after a pass
+   * that actually finished with a zero count (B-13).
+   */
+  syncState?: 'idle' | 'syncing' | 'ok' | 'failed' | null
+  /** Rows in the archive, or `null` when the report has not arrived. */
+  mailCount?: number | null
 }>()
 
 const emit = defineEmits<{
@@ -28,7 +37,27 @@ const emit = defineEmits<{
 }>()
 
 const guide = computed(() => inboxGuide(props.configured, props.receiving))
-const emptyTitle = computed(() => inboxEmptyTitle(props.configured, props.receiving))
+const emptyTitle = computed(() =>
+  inboxEmptyTitle(
+    props.configured,
+    props.receiving,
+    props.syncState ?? null,
+    props.mailCount ?? null,
+  ),
+)
+
+/**
+ * Whether the empty state may be shown at all.
+ *
+ * An empty state is a *claim*: "there is nothing here". Once the archive holds mail,
+ * showing it would be false regardless of how good the headline is — and the headline
+ * cannot rescue a claim the block should not be making. While the count is unknown the
+ * block stays, because "not known yet" is exactly the state a placeholder describes.
+ *
+ * The list itself arrives with ticket 09; until then this is what keeps the pane
+ * honest in between.
+ */
+const showEmpty = computed(() => props.mailCount === null || props.mailCount === 0)
 </script>
 
 <template>
@@ -70,10 +99,19 @@ const emptyTitle = computed(() => inboxEmptyTitle(props.configured, props.receiv
       <button type="button" class="action" @click="emit('open-domains')">去配置域名</button>
     </div>
 
-    <div class="empty" data-testid="inbox-empty">
+    <div v-if="showEmpty" class="empty" data-testid="inbox-empty">
       <p class="empty-title">{{ emptyTitle }}</p>
       <!-- ADR-0001 consequence: this line must be explicit, not left blank. -->
       <p class="empty-note">不展示 Resend 的 Inbox，收件只走 Catch-all。</p>
+    </div>
+
+    <!--
+      Mail exists but this ticket does not build the list (ticket 09 does). Saying so is
+      better than an empty state that claims there is nothing.
+    -->
+    <div v-else class="summary" data-testid="inbox-has-mail">
+      <p class="summary-title">本地有 {{ mailCount }} 封邮件</p>
+      <p class="summary-note">列表视图在后续任务里接入。</p>
     </div>
   </section>
 </template>
@@ -148,6 +186,27 @@ h2 {
 }
 
 .empty-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #7d889c;
+}
+
+.summary {
+  margin-top: 28px;
+  padding: 32px 20px;
+  border: 1px solid #e3e8f1;
+  border-radius: 10px;
+  background: #fbfcfe;
+  text-align: center;
+}
+
+.summary-title {
+  margin: 0;
+  font-size: 15px;
+  color: #46536a;
+}
+
+.summary-note {
   margin: 8px 0 0;
   font-size: 12px;
   color: #7d889c;

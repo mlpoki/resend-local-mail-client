@@ -102,10 +102,69 @@ const RECEIVING_RECORD = {
 export interface StubOptions {
   /** The account's domains, as `domains.list` reports them. */
   domains: ReadonlyArray<typeof VERIFIED_DOMAIN>
+  /** Received mail, newest first, as `/emails/receiving` reports it. */
+  inbound?: ReadonlyArray<StubInbound> | undefined
   /** Force one status code + body for every request. */
   force?: { status: number; body: unknown } | undefined
   /** Never answer, so the adapter's own bound has to fire. */
   hang?: boolean | undefined
+}
+
+/**
+ * One received mail as the stub serves it.
+ *
+ * Field presence follows V-001's measured shape rather than the type definitions:
+ * the list row carries no `html` / `text` / `headers` / `raw`, and `received_for`
+ * only appears on the detail. A stub that served everything everywhere would let
+ * an adapter that reads bodies from the summary pass.
+ */
+export interface StubInbound {
+  id: string
+  from: string
+  to: string[]
+  cc?: string[] | undefined
+  bcc?: string[] | undefined
+  subject?: string | undefined
+  createdAt: string
+  message_id: string
+  text?: string | null | undefined
+  html?: string | null | undefined
+  headers?: Record<string, string> | null | undefined
+  received_for?: string[] | undefined
+  attachments?:
+    | ReadonlyArray<{
+        id: string
+        filename: string | null
+        size: number
+        content_type: string
+        content_id: string | null
+        /** Raw DB value, as measured: nullable, not a literal union. */
+        content_disposition: string | null
+      }>
+    | undefined
+}
+
+/**
+ * The list row.
+ *
+ * Built by omission from the same fixture the detail uses, so the two cannot
+ * drift: the fields V-001 measured as detail-only (body, headers, landing
+ * address) are simply not there on the list.
+ */
+function toListRow(mail: StubInbound) {
+  const row: Record<string, unknown> = {
+    id: mail.id,
+    to: mail.to,
+    from: mail.from,
+    created_at: mail.createdAt,
+    subject: mail.subject ?? '',
+    bcc: mail.bcc ?? [],
+    cc: mail.cc ?? [],
+    reply_to: [],
+    message_id: mail.message_id,
+    attachments: mail.attachments ?? [],
+  }
+  return row
 }
 
 export interface StubServer {
@@ -152,6 +211,79 @@ export async function startStub(options: StubOptions): Promise<StubServer> {
 
       const url = new URL(request.url ?? '/', 'http://127.0.0.1')
       const path = url.pathname
+
+      // ---- receiving ------------------------------------------------------
+      // `/emails/receiving` (list) and `/emails/receiving/{id}` (detail), plus the
+      // two attachment endpoints. Real paths, verified against the SDK source in
+      // V-001 §1 — the SDK's own doc comment on the detail type says
+      // `/inbounds/{id}`, which is a stale leftover and would 404.
+      if (path === '/emails/receiving') {
+        const inbound = options.inbound ?? []
+        const limit = Number(url.searchParams.get('limit') ?? '20')
+        const after = url.searchParams.get('after')
+        let start = 0
+        if (after !== null && after.length > 0) {
+          const index = inbound.findIndex((mail) => mail.id === after)
+          start = index === -1 ? 0 : index + 1
+        }
+        const slice = inbound.slice(start, start + limit)
+        json(response, {
+          object: 'list',
+          has_more: start + limit < inbound.length,
+          data: slice.map(toListRow),
+        })
+        return
+      }
+
+      const attachmentRoute = /^\/emails\/receiving\/([^/]+)\/attachments(?:\/([^/]+))?$/.exec(path)
+      if (attachmentRoute !== null) {
+        const emailId = decodeURIComponent(attachmentRoute[1] ?? '')
+        const attachmentId = attachmentRoute[2]
+        const mail = (options.inbound ?? []).find((candidate) => candidate.id === emailId)
+        if (mail === undefined) {
+          json(response, { statusCode: 404, name: 'not_found', message: 'Email not found' }, 404)
+          return
+        }
+        const rows = (mail.attachments ?? []).map((attachment) => ({
+          id: attachment.id,
+          filename: attachment.filename,
+          size: attachment.size,
+          content_type: attachment.content_type,
+          content_disposition: attachment.content_disposition === 'inline' ? 'inline' : 'attachment',
+          download_url: `https://stub.invalid/${emailId}/${attachment.id}`,
+          expires_at: '2026-11-08T12:00:00.000Z',
+        }))
+        if (attachmentId === undefined) {
+          json(response, { object: 'list', has_more: false, data: rows })
+          return
+        }
+        const found = rows.find((row) => row.id === decodeURIComponent(attachmentId))
+        if (found === undefined) {
+          json(response, { statusCode: 404, name: 'not_found', message: 'Attachment not found' }, 404)
+          return
+        }
+        json(response, { object: 'attachment', ...found })
+        return
+      }
+
+      const inboundRoute = /^\/emails\/receiving\/([^/]+)$/.exec(path)
+      if (inboundRoute !== null) {
+        const id = decodeURIComponent(inboundRoute[1] ?? '')
+        const mail = (options.inbound ?? []).find((candidate) => candidate.id === id)
+        if (mail === undefined) {
+          json(response, { statusCode: 404, name: 'not_found', message: 'Email not found' }, 404)
+          return
+        }
+        json(response, {
+          ...toListRow(mail),
+          object: 'email',
+          html: mail.html ?? null,
+          text: mail.text ?? null,
+          headers: mail.headers ?? {},
+          received_for: mail.received_for ?? mail.to,
+        })
+        return
+      }
 
       if (path === '/domains' && request.method === 'POST') {
         const parsed = JSON.parse(await readBody(request)) as {

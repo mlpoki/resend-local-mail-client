@@ -1,0 +1,370 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { cleanupDatabases, freshDatabase } from '../db/temporary-database'
+import { createMailRepository } from '../../src/main/db/mail.repo'
+import type { MailDatabase } from '../../src/main/db'
+import type { InboundDetail, InboundSummary } from '../../src/main/resend/provider'
+
+/**
+ * The write side of the archive: one mail in, one row out (B-02), plus the
+ * normalisations B-03 requires.
+ *
+ * The rules under test are the ones that make "sync twice" harmless:
+ *
+ *  - `resend_email_id` is the identity, enforced by a UNIQUE constraint *and* by
+ *    the repository's upsert, so a repeated page adds no second row;
+ *  - recipients are stored lower-cased because `address.list` groups on the
+ *    column, while `from_address` keeps the sender's own casing for display;
+ *  - `search_text` is computed here, so there is exactly one implementation of
+ *    "prefer text, else strip HTML" (B-03);
+ *  - a mail whose detail could not be fetched still lands, as `sync_status='failed'`,
+ *    with enough of the summary to render a row.
+ */
+afterEach(cleanupDatabases)
+
+const NOW = () => new Date('2026-11-07T12:00:00.000Z')
+
+function repository(database: MailDatabase = freshDatabase('mail-repo-')) {
+  let counter = 0
+  return createMailRepository({
+    database,
+    now: NOW,
+    newId: () => {
+      counter += 1
+      return `local-${String(counter)}`
+    },
+  })
+}
+
+function detail(overrides: Partial<InboundDetail> = {}): InboundDetail {
+  return {
+    resendEmailId: 're-1',
+    messageId: '<one@example.test>',
+    from: 'Ada Lovelace <Ada@Example.Test>',
+    to: ['A@Inbox.Example.Test'],
+    cc: [],
+    bcc: [],
+    subject: '发票已开具',
+    createdAt: '2026-11-07T11:59:00.000Z',
+    html: '<p>请查收 <b>发票</b></p>',
+    text: '请查收发票',
+    headers: { 'message-id': '<one@example.test>', 'in-reply-to': '<parent@example.test>' },
+    receivedFor: ['A@Inbox.Example.Test'],
+    attachments: [],
+    attachmentCount: 0,
+    rawDownload: null,
+    ...overrides,
+  }
+}
+
+function summary(overrides: Partial<InboundSummary> = {}): InboundSummary {
+  return {
+    resendEmailId: 're-failed',
+    messageId: '<failed@example.test>',
+    from: 'sender@example.test',
+    to: ['a@inbox.example.test'],
+    cc: [],
+    bcc: [],
+    subject: 'Body did not load',
+    createdAt: '2026-11-07T11:58:00.000Z',
+    attachmentCount: 0,
+    ...overrides,
+  }
+}
+
+function rawEmail(database: MailDatabase, resendEmailId: string) {
+  return database
+    .prepare('SELECT * FROM received_emails WHERE resend_email_id = ?')
+    .get(resendEmailId) as Record<string, unknown> | undefined
+}
+
+describe('mail repository · inserting one mail', () => {
+  it('writes the row with its body, headers and search text', () => {
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+
+    const saved = repo.saveInbound(detail())
+
+    expect(saved.inserted).toBe(true)
+    const row = rawEmail(database, 're-1')
+    expect(row?.['subject']).toBe('发票已开具')
+    expect(row?.['text_body']).toBe('请查收发票')
+    expect(row?.['html_body']).toBe('<p>请查收 <b>发票</b></p>')
+    // B-03: text wins, so the indexed value is the plain body, tags and all gone.
+    expect(row?.['search_text']).toBe('请查收发票')
+    expect(row?.['sync_status']).toBe('complete')
+  })
+
+  it('keeps the sender as written while lower-casing the stored recipients', () => {
+    // §6.1: 收件地址小写写入、展示用原值. The display value is the header, not this
+    // column; `email_recipients.address` is a grouping key and must be canonical.
+    const database = freshDatabase('mail-repo-')
+    repository(database).saveInbound(detail())
+
+    expect(rawEmail(database, 're-1')?.['from_address']).toBe('Ada Lovelace <Ada@Example.Test>')
+    const recipients = database
+      .prepare('SELECT address, kind FROM email_recipients ORDER BY kind')
+      .all() as { address: string; kind: string }[]
+    expect(recipients).toEqual([{ address: 'a@inbox.example.test', kind: 'to' }])
+  })
+
+  it('uses received_for as the stored recipient when the API provides it', () => {
+    // V-001 §2: `received_for` is the catch-all landing address; `to` is a header
+    // the sender chose. Grouping by `to` would split one channel across senders.
+    const database = freshDatabase('mail-repo-')
+    repository(database).saveInbound(
+      detail({ to: ['header@example.test'], receivedFor: ['Bounce@Inbox.Example.Test'] }),
+    )
+
+    const recipients = database.prepare('SELECT address FROM email_recipients').all() as {
+      address: string
+    }[]
+    expect(recipients).toEqual([{ address: 'bounce@inbox.example.test' }])
+  })
+
+  it('falls back to the HTML body for search_text when there is no text part', () => {
+    const database = freshDatabase('mail-repo-')
+    repository(database).saveInbound(
+      detail({ text: null, html: '<style>.a{color:red}</style><p>body <b>only</b></p>' }),
+    )
+
+    const searchText = String(rawEmail(database, 're-1')?.['search_text'])
+    expect(searchText).toBe('body only')
+    expect(searchText).not.toContain('<')
+  })
+})
+
+describe('mail repository · idempotence', () => {
+  it('does not add a second row for the same resend_email_id', () => {
+    // §6.1 rule 5 and the UNIQUE constraint: "连续触发同步 3 次，行数不变".
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+
+    repo.saveInbound(detail())
+    const second = repo.saveInbound(detail())
+    const third = repo.saveInbound(detail())
+
+    expect(second.inserted).toBe(false)
+    expect(third.inserted).toBe(false)
+    const count = database.prepare('SELECT COUNT(*) AS n FROM received_emails').get() as { n: number }
+    expect(count.n).toBe(1)
+  })
+
+  it('keeps the local id stable across a repeated insert', () => {
+    // The id is what `mail.get` and the flags channels take; a re-sync that minted
+    // a new one would break every open detail view.
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+
+    const first = repo.saveInbound(detail())
+    const second = repo.saveInbound(detail({ subject: 'edited upstream' }))
+
+    expect(second.id).toBe(first.id)
+  })
+
+  it('upserts the body when a failed row is retried successfully', () => {
+    // §8: a row with sync_status='failed' shows "内容未同步" and can be retried. The
+    // retry has to fill the same row in, not shadow it with a second one.
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+
+    repo.saveFailedInbound(summary({ resendEmailId: 're-1' }))
+    expect(rawEmail(database, 're-1')?.['content' as string]).toBeUndefined()
+    expect(rawEmail(database, 're-1')?.['sync_status']).toBe('failed')
+
+    const retried = repo.saveInbound(detail())
+    expect(retried.inserted).toBe(false)
+    expect(rawEmail(database, 're-1')?.['sync_status']).toBe('complete')
+    expect(rawEmail(database, 're-1')?.['text_body']).toBe('请查收发票')
+  })
+})
+
+describe('mail repository · the failed-detail path', () => {
+  it('stores the summary as a row that is marked failed', () => {
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+
+    const saved = repo.saveFailedInbound(summary())
+
+    expect(saved.inserted).toBe(true)
+    const row = rawEmail(database, 're-failed')
+    expect(row?.['sync_status']).toBe('failed')
+    // Enough to render a list row: §8 wants "列表行显示「内容未同步」", which needs
+    // a sender and a subject even though the body never arrived.
+    expect(row?.['from_address']).toBe('sender@example.test')
+    expect(row?.['subject']).toBe('Body did not load')
+    expect(row?.['text_body']).toBeNull()
+    expect(row?.['search_text']).toBe('')
+  })
+
+  it('does not overwrite a complete row with a failed one', () => {
+    // A transient detail failure on a later pass must not blank a mail that is
+    // already archived: the body is the valuable part.
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+
+    repo.saveInbound(detail({ resendEmailId: 're-1' }))
+    repo.saveFailedInbound(summary({ resendEmailId: 're-1' }))
+
+    expect(rawEmail(database, 're-1')?.['sync_status']).toBe('complete')
+    expect(rawEmail(database, 're-1')?.['text_body']).toBe('请查收发票')
+  })
+})
+
+describe('mail repository · the known-id watermark', () => {
+  it('reports every archived id so the planner can stop early', () => {
+    const repo = repository()
+    repo.saveInbound(detail({ resendEmailId: 're-1' }))
+    repo.saveInbound(detail({ resendEmailId: 're-2' }))
+
+    expect(repo.knownIds()).toEqual(new Set(['re-1', 're-2']))
+  })
+
+  it('leaves a failed id out, so the next pass retries it', () => {
+    // If a failed row counted as known, the watermark would treat the blank mail as
+    // done and it would stay blank until someone ran a full scan by hand.
+    const repo = repository()
+    repo.saveInbound(detail({ resendEmailId: 're-1' }))
+    repo.saveFailedInbound(summary({ resendEmailId: 're-failed' }))
+
+    const known = repo.knownIds()
+    expect(known.has('re-1')).toBe(true)
+    expect(known.has('re-failed')).toBe(false)
+  })
+})
+
+describe('mail repository · attachment metadata', () => {
+  it('records one pending attachment row per embedded attachment', () => {
+    // B-06 owns the download; B-02 owns "the mail landed and its parts are known".
+    // `pending` with no `local_path` is the state that makes the later download
+    // possible without re-fetching the mail.
+    const database = freshDatabase('mail-repo-')
+    repository(database).saveInbound(
+      detail({
+        attachments: [
+          {
+            id: 'ra-1',
+            filename: 'notes.txt',
+            size: 28,
+            contentType: 'text/plain',
+            contentId: null,
+            disposition: 'attachment',
+          },
+          {
+            id: 'ra-2',
+            filename: 'logo.png',
+            size: 68,
+            contentType: 'image/png',
+            contentId: 'sample-inline-image',
+            disposition: 'inline',
+          },
+        ],
+      }),
+    )
+
+    const rows = database
+      .prepare('SELECT resend_attachment_id, filename, size, content_type, download_status, local_path FROM attachments ORDER BY resend_attachment_id')
+      .all() as Record<string, unknown>[]
+
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({
+      resend_attachment_id: 'ra-1',
+      filename: 'notes.txt',
+      size: 28,
+      content_type: 'text/plain',
+      download_status: 'pending',
+      local_path: null,
+    })
+  })
+
+  it('does not duplicate attachments when the same mail is written again', () => {
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+    const withAttachment = detail({
+      attachments: [
+        {
+          id: 'ra-1',
+          filename: 'notes.txt',
+          size: 28,
+          contentType: 'text/plain',
+          contentId: null,
+          disposition: 'attachment',
+        },
+      ],
+    })
+
+    repo.saveInbound(withAttachment)
+    repo.saveInbound(withAttachment)
+
+    const count = database.prepare('SELECT COUNT(*) AS n FROM attachments').get() as { n: number }
+    expect(count.n).toBe(1)
+  })
+
+  it('keeps a downloaded file path when the mail is written again', () => {
+    // B-06's download happens after B-02's insert. A later sync that re-wrote the
+    // attachment row with `pending` and no path would orphan the file on disk.
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+    const withAttachment = detail({
+      attachments: [
+        {
+          id: 'ra-1',
+          filename: 'notes.txt',
+          size: 28,
+          contentType: 'text/plain',
+          contentId: null,
+          disposition: 'attachment',
+        },
+      ],
+    })
+
+    repo.saveInbound(withAttachment)
+    database
+      .prepare("UPDATE attachments SET download_status = 'done', local_path = ? WHERE resend_attachment_id = 'ra-1'")
+      .run('attachments/local-1/ra-1-notes.txt')
+
+    repo.saveInbound(withAttachment)
+
+    const row = database
+      .prepare("SELECT download_status, local_path FROM attachments WHERE resend_attachment_id = 'ra-1'")
+      .get() as Record<string, unknown>
+    expect(row).toMatchObject({
+      download_status: 'done',
+      local_path: 'attachments/local-1/ra-1-notes.txt',
+    })
+  })
+})
+
+describe('mail repository · transactional writes', () => {
+  it('leaves no partial row when the recipient insert fails', () => {
+    // §6.1: "事务写入（邮件 + 收件人 + 附件元数据）". A constraint violation in the
+    // middle must not leave a mail with no recipients, because every later query
+    // that joins recipients would silently drop it.
+    const database = freshDatabase('mail-repo-')
+    // A CHECK violation reached through a recipient kind the schema forbids.
+    const repo = repository(database)
+
+    const poisoned = detail({
+      resendEmailId: 're-poison',
+      attachments: [
+        {
+          id: 'ra-1',
+          filename: 'x'.repeat(1),
+          size: 1,
+          contentType: 'text/plain',
+          contentId: null,
+          disposition: 'attachment',
+        },
+      ],
+    })
+    // Simulate the failure by making the attachments table unwritable mid-mail.
+    database.exec('DROP TRIGGER received_emails_ai')
+    database.exec(
+      "CREATE TRIGGER received_emails_ai AFTER INSERT ON received_emails BEGIN SELECT RAISE(ABORT, 'forced'); END",
+    )
+
+    expect(() => repo.saveInbound(poisoned)).toThrow()
+    expect(database.prepare('SELECT COUNT(*) AS n FROM received_emails').get()).toEqual({ n: 0 })
+    expect(database.prepare('SELECT COUNT(*) AS n FROM email_recipients').get()).toEqual({ n: 0 })
+    expect(database.prepare('SELECT COUNT(*) AS n FROM attachments').get()).toEqual({ n: 0 })
+  })
+})

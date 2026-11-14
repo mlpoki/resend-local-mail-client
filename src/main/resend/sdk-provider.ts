@@ -3,9 +3,17 @@ import { AppErrorException } from '../../shared/errors'
 import { mapRecordStatus } from '../core/domain-status'
 import type { DomainRecord } from '../../shared/schemas/domain-types'
 import { mapDomainFailure } from './domain-errors'
+import { normaliseDisposition } from './disposition'
 import type {
   CreateDomainRequest,
   DomainProvider,
+  DownloadableAttachment,
+  InboundAttachmentRef,
+  InboundDetail,
+  InboundPage,
+  InboundProvider,
+  InboundSummary,
+  ListInboundInput,
   ProviderDomain,
 } from './provider'
 
@@ -85,6 +93,54 @@ interface SdkFailure {
   message?: string | null
 }
 
+// ------------------------------------------------------- receiving SDK shapes
+//
+// Declared structurally rather than imported, for the same reason as
+// `SdkDomainLike`: the adapter reads a *subset* and the SDK's own unions are
+// wider than what it needs. V-001 §2 also recorded fields the type definitions do
+// not list (`authentication`, `html_format`), so nothing here may be a strict
+// object type that would trip over an extra key.
+
+interface SdkInboundSummaryLike {
+  id: string
+  to?: readonly string[] | null
+  from: string
+  created_at: string
+  subject?: string | null
+  cc?: readonly string[] | null
+  bcc?: readonly string[] | null
+  message_id?: string | null
+  attachments?: readonly unknown[] | null
+}
+
+interface SdkInboundDetailLike extends SdkInboundSummaryLike {
+  html?: string | null
+  text?: string | null
+  headers?: Record<string, string> | null
+  received_for?: readonly string[] | null
+  attachments?:
+    | ReadonlyArray<{
+        id: string
+        filename?: string | null
+        size?: number | null
+        content_type?: string | null
+        content_id?: string | null
+        content_disposition?: string | null
+      }>
+    | null
+  raw?: { download_url: string; expires_at: string } | null
+}
+
+interface SdkAttachmentLike {
+  id: string
+  filename?: string | null
+  size?: number | null
+  content_type?: string | null
+  content_disposition?: string | null
+  download_url: string
+  expires_at: string
+}
+
 /** Throws a typed error for an SDK response that carries one. */
 function assertOk<T>(response: { data: T | null; error: SdkFailure | null }): T {
   if (response.error !== null && response.error !== undefined) throw mapDomainFailure(response.error)
@@ -126,7 +182,75 @@ function toProviderDomain(domain: SdkDomainLike): ProviderDomain {
   }
 }
 
-export function createSdkProvider(options: SdkProviderOptions): DomainProvider {
+function toStrings(value: readonly string[] | null | undefined): string[] {
+  return Array.isArray(value) ? [...value] : []
+}
+
+function toSummary(mail: SdkInboundSummaryLike): InboundSummary {
+  return {
+    resendEmailId: mail.id,
+    // V-001 §2: present on the list. The `headers` copy is not, which is why the
+    // detail re-derives it rather than trusting a trimmed list row.
+    messageId: mail.message_id ?? '',
+    from: mail.from,
+    to: toStrings(mail.to),
+    cc: toStrings(mail.cc),
+    bcc: toStrings(mail.bcc),
+    subject: mail.subject ?? '',
+    createdAt: mail.created_at,
+    attachmentCount: Array.isArray(mail.attachments) ? mail.attachments.length : 0,
+  }
+}
+
+function toAttachmentRef(attachment: {
+  id: string
+  filename?: string | null
+  size?: number | null
+  content_type?: string | null
+  content_id?: string | null
+  content_disposition?: string | null
+}): InboundAttachmentRef {
+  const contentId = attachment.content_id ?? null
+  return {
+    id: attachment.id,
+    filename: attachment.filename ?? null,
+    size: attachment.size ?? 0,
+    contentType: attachment.content_type ?? 'application/octet-stream',
+    contentId,
+    disposition: normaliseDisposition(attachment.content_disposition, contentId),
+  }
+}
+
+function toDetail(mail: SdkInboundDetailLike): InboundDetail {
+  return {
+    ...toSummary(mail),
+    // `?? null`, never `?? ''`: an absent part and an empty part are different
+    // facts, and the archive stores them differently.
+    html: mail.html ?? null,
+    text: mail.text ?? null,
+    headers: mail.headers ?? null,
+    receivedFor: toStrings(mail.received_for),
+    attachments: Array.isArray(mail.attachments) ? mail.attachments.map(toAttachmentRef) : [],
+    rawDownload:
+      mail.raw === null || mail.raw === undefined
+        ? null
+        : { url: mail.raw.download_url, expiresAt: mail.raw.expires_at },
+  }
+}
+
+function toDownloadable(attachment: SdkAttachmentLike): DownloadableAttachment {
+  return {
+    id: attachment.id,
+    filename: attachment.filename ?? null,
+    size: attachment.size ?? 0,
+    contentType: attachment.content_type ?? 'application/octet-stream',
+    disposition: normaliseDisposition(attachment.content_disposition, null),
+    downloadUrl: attachment.download_url,
+    expiresAt: attachment.expires_at,
+  }
+}
+
+export function createSdkProvider(options: SdkProviderOptions): DomainProvider & InboundProvider {
   const timeoutMs = options.timeoutMs ?? DEFAULT_DOMAIN_TIMEOUT_MS
   const baseUrl = options.baseUrl ?? process.env['RESEND_BASE_URL']
   const client = new Resend(options.apiKey, baseUrl !== undefined ? { baseUrl } : {})
@@ -222,6 +346,78 @@ export function createSdkProvider(options: SdkProviderOptions): DomainProvider {
         client.domains.get(resendDomainId, { signal }),
       )
       return toProviderDomain(assertOk(response) as SdkDomainLike)
+    },
+
+    // ---- receiving ------------------------------------------------------
+
+    async listInbound(input: ListInboundInput): Promise<InboundPage> {
+      // Built by condition, not by spreading an object with `undefined` values:
+      // the SDK only appends a parameter that is `!== undefined`, but an explicit
+      // `after: null` would still be sent as the string "null" by the query
+      // builder. V-001 §3 measured that an absent cursor means "first page".
+      const pagination: { limit?: number; after?: string } = {}
+      if (input.limit !== undefined) pagination.limit = input.limit
+      if (input.after !== undefined && input.after !== null && input.after.length > 0) {
+        pagination.after = input.after
+      }
+
+      const response = await bounded((signal) =>
+        client.emails.receiving.list(pagination, { signal }),
+      )
+      const page = assertOk(response) as {
+        has_more: boolean
+        data: SdkInboundSummaryLike[]
+      }
+      return {
+        items: page.data.map(toSummary),
+        // Exposed rather than inferred (V-001 §3: a last page can be exactly full).
+        hasMore: page.has_more,
+      }
+    },
+
+    async getInbound(resendEmailId: string, opts?: { htmlFormat?: 'data_uri' | 'cid' }) {
+      const query = opts?.htmlFormat === undefined ? {} : { html_format: opts.htmlFormat }
+      const response = await bounded((signal) =>
+        client.emails.receiving.get(resendEmailId, query, { signal }),
+      )
+      return toDetail(assertOk(response) as SdkInboundDetailLike)
+    },
+
+    async listInboundAttachments(emailId: string) {
+      // The endpoint paginates too. V-001 §4 recorded matching id sets on the
+      // samples it saw, but a mail with more parts than one page must not silently
+      // lose the rest, so the loop is here as well.
+      const collected: DownloadableAttachment[] = []
+      let after: string | undefined
+      for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+        const pagination: { emailId: string; limit?: number; after?: string } = { emailId }
+        if (after !== undefined) pagination.after = after
+        const response = await bounded((signal) =>
+          client.emails.receiving.attachments.list(pagination, { signal }),
+        )
+        const data = assertOk(response) as {
+          has_more: boolean
+          data: SdkAttachmentLike[]
+        }
+        for (const attachment of data.data) collected.push(toDownloadable(attachment))
+        if (!data.has_more) return collected
+        const last = data.data[data.data.length - 1]
+        if (last === undefined) return collected
+        after = last.id
+      }
+      throw new AppErrorException(
+        'UNKNOWN_ERROR',
+        `Resend reported more than ${String(MAX_LIST_PAGES)} pages of attachments`,
+      )
+    },
+
+    async getInboundAttachment(emailId: string, attachmentId: string) {
+      // The only place a usable `download_url` exists (V-001 §4), and it expires —
+      // the caller re-calls this rather than treating expiry as terminal (V-008).
+      const response = await bounded((signal) =>
+        client.emails.receiving.attachments.get({ emailId, id: attachmentId }, { signal }),
+      )
+      return toDownloadable(assertOk(response) as SdkAttachmentLike)
     },
   }
 }

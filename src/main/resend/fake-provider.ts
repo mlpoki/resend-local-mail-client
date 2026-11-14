@@ -1,10 +1,18 @@
 import { AppErrorException } from '../../shared/errors'
 import { mapDomainFailure, type SdkFailureLike } from './domain-errors'
+import { normaliseDisposition } from './disposition'
 import { mapRecordStatus } from '../core/domain-status'
 import type { DomainRecord } from '../../shared/schemas/domain-types'
 import type {
   CreateDomainRequest,
   DomainProvider,
+  DownloadableAttachment,
+  InboundAttachmentRef,
+  InboundDetail,
+  InboundPage,
+  InboundProvider,
+  InboundSummary,
+  ListInboundInput,
   ProviderDomain,
 } from './provider'
 
@@ -56,6 +64,23 @@ export interface FakeRecordSeed {
 export interface FakeProviderOptions {
   seed?: FakeDomainSeed[]
   /**
+   * Mail the fake account has received, newest first.
+   *
+   * The fake does **not** sort: whoever writes the fixture decides the order, so a
+   * test that depends on "newest first" (B-01's early stop) has to state it.
+   */
+  inbound?: FakeInboundSeed[]
+  /** Fails `getInbound` for these ids only, modelling "one mail will not load". */
+  failGetFor?: Record<string, FakeFailure> | undefined
+  /**
+   * Fails `listInbound` this many times before answering normally.
+   *
+   * A persistent failure (`count` larger than the caller's retry budget) is what
+   * makes "three retries then give up" testable; a single-shot failure would be
+   * absorbed by the first retry and prove nothing.
+   */
+  failListTimes?: { count: number; failure: FakeFailure } | undefined
+  /**
    * The next single call fails, then the provider recovers.
    *
    * Shaped like the API's own error object and mapped through the *same*
@@ -72,6 +97,42 @@ export interface FakeProviderOptions {
   timeoutMs?: number | undefined
   /** Makes `createDomain` answer with the id of an already-listed domain. */
   duplicateIds?: boolean | undefined
+}
+
+/** One attachment as the receiving detail embeds it (no download URL). */
+export interface FakeAttachmentSeed {
+  id: string
+  filename: string | null
+  size: number
+  contentType: string
+  contentId: string | null
+  /**
+   * Left absent, the fake derives it: a `content_id` means an inline image.
+   *
+   * That mirrors V-001 §4, where the API's `content_disposition` is a raw nullable
+   * database string and the adapter has to normalise it. A fixture that always
+   * supplied a literal would let a normalisation bug through.
+   */
+  disposition?: 'inline' | 'attachment' | null | undefined
+}
+
+/** One received mail in the fake account. */
+export interface FakeInboundSeed {
+  resendEmailId: string
+  /** Defaults to a derived `<id@fake.test>`; threading tests override it. */
+  messageId?: string | undefined
+  from: string
+  to?: string[] | undefined
+  cc?: string[] | undefined
+  bcc?: string[] | undefined
+  subject?: string | undefined
+  createdAt: string
+  text?: string | null | undefined
+  html?: string | null | undefined
+  headers?: Record<string, string> | null | undefined
+  /** Catch-all landing addresses; defaults to `to`, as the API's detail does. */
+  receivedFor?: string[] | undefined
+  attachments?: FakeAttachmentSeed[] | undefined
 }
 
 /** The API's error object shape, which is what the fake injects. */
@@ -103,6 +164,60 @@ function toRecord(seed: FakeRecordSeed): DomainRecord {
   }
 }
 
+/** The list row shape: everything the summary carries and nothing more. */
+function toSummary(seed: FakeInboundSeed): InboundSummary {
+  const to = seed.to ?? []
+  return {
+    resendEmailId: seed.resendEmailId,
+    messageId: seed.messageId ?? `<${seed.resendEmailId}@fake.test>`,
+    from: seed.from,
+    to,
+    cc: seed.cc ?? [],
+    bcc: seed.bcc ?? [],
+    subject: seed.subject ?? '',
+    createdAt: seed.createdAt,
+    attachmentCount: (seed.attachments ?? []).length,
+  }
+}
+
+function toAttachmentRef(seed: FakeAttachmentSeed): InboundAttachmentRef {
+  return {
+    id: seed.id,
+    filename: seed.filename,
+    size: seed.size,
+    contentType: seed.contentType,
+    contentId: seed.contentId,
+    disposition: normaliseDisposition(seed.disposition, seed.contentId),
+  }
+}
+
+function toAttachmentDownload(seed: FakeAttachmentSeed, emailId: string): DownloadableAttachment {
+  return {
+    id: seed.id,
+    filename: seed.filename,
+    size: seed.size,
+    contentType: seed.contentType,
+    disposition: normaliseDisposition(seed.disposition, seed.contentId),
+    // A fake URL: nothing downloads it, and it names no real host.
+    downloadUrl: `https://fake.invalid/attachments/${emailId}/${seed.id}`,
+    expiresAt: '2026-11-08T12:00:00.000Z',
+  }
+}
+
+function toDetail(seed: FakeInboundSeed): InboundDetail {
+  return {
+    ...toSummary(seed),
+    // The detail is where bodies live (V-001 §2). `?? null` rather than `''`, so a
+    // mail with no HTML part stays distinguishable from one with an empty part.
+    html: seed.html ?? null,
+    text: seed.text ?? null,
+    headers: seed.headers ?? null,
+    receivedFor: seed.receivedFor ?? seed.to ?? [],
+    attachments: (seed.attachments ?? []).map(toAttachmentRef),
+    rawDownload: null,
+  }
+}
+
 interface StoredDomain {
   seed: FakeDomainSeed
   records: DomainRecord[]
@@ -122,13 +237,17 @@ function toProviderDomain(stored: StoredDomain, withRecords: boolean): ProviderD
   }
 }
 
-export function createFakeProvider(options: FakeProviderOptions = {}): DomainProvider {
+export function createFakeProvider(options: FakeProviderOptions = {}): DomainProvider & InboundProvider {
   const domains: StoredDomain[] = (options.seed ?? []).map((seed) => ({
     seed,
     records: (seed.records ?? []).map(toRecord),
   }))
 
+  const inbound: FakeInboundSeed[] = [...(options.inbound ?? [])]
+
   let pendingFailure = options.failNext
+  /** Remaining list failures, so a persistent error survives the retry budget. */
+  let remainingListFailures = options.failListTimes?.count ?? 0
   /** Receiving MX is only present when the create asked for it (measured shape). */
   let createdCounter = 0
   const stallMs = options.stallMs ?? 0
@@ -156,9 +275,26 @@ export function createFakeProvider(options: FakeProviderOptions = {}): DomainPro
     await new Promise((resolve) => setTimeout(resolve, stallMs))
   }
 
+  /** {@link beforeCall} plus the persistent list failure, when one is armed. */
+  async function beforeList(): Promise<void> {
+    await beforeCall()
+    if (remainingListFailures > 0) {
+      remainingListFailures -= 1
+      throw failure(options.failListTimes?.failure ?? { statusCode: 500, message: 'list failed' })
+    }
+  }
+
   function findById(id: string): StoredDomain {
     const found = domains.find((domain) => domain.seed.resendDomainId === id)
     if (found === undefined) throw failure({ statusCode: 404, name: 'not_found', message: 'Domain not found' })
+    return found
+  }
+
+  function findInbound(id: string): FakeInboundSeed {
+    const found = inbound.find((mail) => mail.resendEmailId === id)
+    if (found === undefined) {
+      throw failure({ statusCode: 404, name: 'not_found', message: 'Email not found' })
+    }
     return found
   }
 
@@ -223,6 +359,57 @@ export function createFakeProvider(options: FakeProviderOptions = {}): DomainPro
       await beforeCall()
       const stored = findById(id)
       return toProviderDomain(stored, true)
+    },
+
+    async listInbound(input: ListInboundInput): Promise<InboundPage> {
+      await beforeList()
+
+      // `after` is exclusive (V-001 §3): start at the id *after* the cursor. A
+      // cursor the fake does not hold is treated as "start from the beginning",
+      // which is the conservative reading and is what the real API's opaque
+      // cursor cannot be reasoned about without a probe either.
+      let start = 0
+      if (input.after !== undefined && input.after !== null && input.after.length > 0) {
+        const index = inbound.findIndex((mail) => mail.resendEmailId === input.after)
+        start = index === -1 ? 0 : index + 1
+      }
+
+      const limit = Math.min(Math.max(input.limit ?? 20, 1), 100)
+      const slice = inbound.slice(start, start + limit)
+      return {
+        items: slice.map(toSummary),
+        // Decided by whether anything remains, not by `slice.length < limit`: V-001
+        // measured a last page that is exactly full.
+        hasMore: start + limit < inbound.length,
+      }
+    },
+
+    async getInbound(id: string, opts?: { htmlFormat?: 'data_uri' | 'cid' }) {
+      await beforeCall()
+      const injected = options.failGetFor?.[id]
+      if (injected !== undefined) throw failure(injected)
+      const detail = toDetail(findInbound(id))
+      // The fake has no real HTML transformation, so the option is accepted and
+      // ignored: modelling a difference without the bytes behind it would invent
+      // behaviour the contract does not assert.
+      void opts
+      return detail
+    },
+
+    async listInboundAttachments(emailId: string): Promise<DownloadableAttachment[]> {
+      await beforeCall()
+      const mail = findInbound(emailId)
+      return (mail.attachments ?? []).map((attachment) => toAttachmentDownload(attachment, emailId))
+    },
+
+    async getInboundAttachment(emailId: string, attachmentId: string) {
+      await beforeCall()
+      const mail = findInbound(emailId)
+      const found = (mail.attachments ?? []).find((attachment) => attachment.id === attachmentId)
+      if (found === undefined) {
+        throw failure({ statusCode: 404, name: 'not_found', message: 'Attachment not found' })
+      }
+      return toAttachmentDownload(found, emailId)
     },
   }
 }

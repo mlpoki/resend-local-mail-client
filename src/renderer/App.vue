@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CredentialBanner from './components/CredentialBanner.vue'
 import InboxPane from './components/InboxPane.vue'
+import SyncStatus from './components/SyncStatus.vue'
 import Domains from './pages/Domains.vue'
 import Onboarding from './pages/Onboarding.vue'
 import { useCredentials } from './stores/credentials'
 import { useDomains } from './stores/domains'
+import { useSync } from './stores/sync'
 
 /**
  * Application root.
@@ -24,10 +26,39 @@ import { useDomains } from './stores/domains'
  */
 const credentials = useCredentials()
 const domains = useDomains()
+const sync = useSync()
 
 /** Set when the user declines setup: they are in the shell, without a key. */
 const skippedSetup = ref(false)
 const view = ref<'inbox' | 'domains'>('inbox')
+
+/**
+ * Whether the window is focused.
+ *
+ * Owned here rather than inside each component so the sync bar's own refresh and any
+ * future view share one answer. The main process has its own focus signal (it drives
+ * the poll rate); this one only decides what the renderer bothers to read.
+ */
+const windowFocused = ref(true)
+
+function onFocus(): void {
+  windowFocused.value = true
+}
+
+function onBlur(): void {
+  windowFocused.value = false
+}
+
+onMounted(() => {
+  window.addEventListener('focus', onFocus)
+  window.addEventListener('blur', onBlur)
+  windowFocused.value = document.hasFocus()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', onFocus)
+  window.removeEventListener('blur', onBlur)
+})
 
 const showOnboarding = computed(
   () => !credentials.loading.value && !credentials.configured.value && !skippedSetup.value,
@@ -119,10 +150,19 @@ function openDomains(): void {
     <!-- Runtime invalidation: the Key was accepted once but is no longer usable. -->
     <CredentialBanner />
 
+    <!-- Sync state: four distinguishable outcomes plus the offline / 429 lines. -->
+    <SyncStatus
+      :visible="windowFocused"
+      @open-domains="openDomains"
+      @open-credentials="openCredentialSetup"
+    />
+
     <InboxPane
       v-if="view === 'inbox'"
       :configured="credentials.configured.value"
       :receiving="domains.hasReceivingChannel.value"
+      :sync-state="sync.report.value?.state ?? null"
+      :mail-count="sync.report.value?.mailCount ?? null"
       @configure="openCredentialSetup"
       @open-domains="openDomains"
     />

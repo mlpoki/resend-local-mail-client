@@ -27,7 +27,8 @@
     "e2e:credentials": "node scripts/e2e-credentials.mjs",
     "e2e:credentials:edge": "node scripts/e2e-credentials-edge.mjs",
     "e2e:credentials:all": "node scripts/e2e-credentials.mjs && node scripts/e2e-credentials-edge.mjs",
-    "e2e:domains": "node scripts/e2e-domains.mjs"
+    "e2e:domains": "node scripts/e2e-domains.mjs",
+    "e2e:sync": "node scripts/e2e-sync.mjs"
   },
   "dependencies": {
     "better-sqlite3": "13.0.3",

@@ -22,10 +22,35 @@ export interface CredentialHandlerDeps {
   /** Writes `audit_logs` rows for set/clear. Optional so unit tests can omit it. */
   audit?: AuditWriter | undefined
   logger?: Logger | undefined
+  /**
+   * Called after a key is saved or cleared.
+   *
+   * Exists because the first sync is what turns a configured key into mail: the
+   * launch pass already ran (and failed with `AUTH_INVALID`, since there was no key),
+   * so without this the user would wait a whole `pollVisibleSeconds` before anything
+   * appeared. That breaks §9's "30 秒内都出现" on the very first run, which is the run
+   * every new user has.
+   *
+   * Failures are swallowed: this is a follow-up action, and a sync that cannot start
+   * yet must not turn a successful key save into an error the user sees.
+   */
+  onCredentialChanged?: (() => void) | undefined
 }
 
 export function createCredentialHandlers(deps: CredentialHandlerDeps): IpcHandlerMap {
   const { store, probe, audit, logger } = deps
+
+  function notifyChanged(): void {
+    try {
+      deps.onCredentialChanged?.()
+    } catch (error) {
+      logger?.warn({
+        module: 'credential',
+        operation: 'onCredentialChanged',
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
 
   return {
     'credential.status': (): Promise<CredentialStatus> => store.status(),
@@ -41,6 +66,7 @@ export function createCredentialHandlers(deps: CredentialHandlerDeps): IpcHandle
         throw error
       }
       auditAction(audit, logger, { action: 'credential.clear', actor: 'user', result: 'ok' })
+      notifyChanged()
     },
 
     'credential.set': async (input): Promise<CredentialSetResult> => {
@@ -56,6 +82,7 @@ export function createCredentialHandlers(deps: CredentialHandlerDeps): IpcHandle
       }
       await store.save(apiKey)
       auditAction(audit, logger, { action: 'credential.set', actor: 'user', result: 'ok' })
+      notifyChanged()
       return { verified: true }
     },
   }

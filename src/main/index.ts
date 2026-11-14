@@ -3,19 +3,26 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createAuditWriter } from './core/audit'
 import { createDomainService } from './core/domains'
+import { createSyncService, type SyncService } from './core/sync/service'
+import { planStartupSync } from './core/sync/startup'
 import { createCredentialStore, createSafeStorageProtector, type CredentialStore } from './credentials'
 import { createDomainRepository } from './db/domains.repo'
+import { createMailRepository } from './db/mail.repo'
+import { createSyncStateRepository } from './db/sync-state.repo'
 import { closeDatabase, openDatabase, type MailDatabase } from './db'
 import { getLogger, initAppLogger } from './log'
 import { createCredentialHandlers } from './ipc/credential'
 import { createDomainHandlers } from './ipc/domain'
+import { createSettingsHandlers } from './ipc/settings'
+import { createSyncHandlers } from './ipc/sync'
 import { createIpcRouter, registerIpcHandlers, type IpcHandlerMap } from './ipc/registry'
 import { AppErrorException } from '../shared/errors'
 import { createSdkApiKeyProbe } from './resend/sdk-probe'
 import { createSdkProvider } from './resend/sdk-provider'
-import type { DomainProvider } from './resend/provider'
+import { createSettingsStore } from './settings'
 import { acquireSingleInstance, focusMainWindow } from './single-instance'
 import { buildWindowOptions, isAllowedNavigation } from './window'
+import type { SyncScheduler } from './core/sync/scheduler'
 
 const preloadPath = join(__dirname, '../preload/index.cjs')
 const rendererFile = join(__dirname, '../renderer/index.html')
@@ -28,6 +35,7 @@ const logger = getLogger()
 
 let mainWindow: BrowserWindow | null = null
 let database: MailDatabase | null = null
+let scheduler: SyncScheduler | null = null
 
 /**
  * The archive lives under `userData` (`docs/v1-scope.md` §3); there is no
@@ -80,6 +88,20 @@ function createMainWindow(): void {
     })
   })
 
+  /**
+   * Focus drives the poll rate (B-13: 可见 60s / 失焦 5min).
+   *
+   * `blur` / `focus` are the OS-level truth for "is the user looking at us"; the
+   * minimize/restore pair covers the case where the window is parked without ever
+   * reporting a blur.
+   */
+  window.on('focus', () => scheduler?.setFocused(true))
+  window.on('blur', () => scheduler?.setFocused(false))
+  window.on('minimize', () => scheduler?.setFocused(false))
+  window.on('restore', () => {
+    if (window.isFocused()) scheduler?.setFocused(true)
+  })
+
   window.once('ready-to-show', () => window.show())
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null
@@ -93,6 +115,13 @@ function createMainWindow(): void {
   })
 }
 
+/** The pieces `buildHandlers` assembles, plus the service startup needs. */
+interface AppServices {
+  handlers: IpcHandlerMap
+  sync: SyncService
+  syncState: ReturnType<typeof createSyncStateRepository>
+}
+
 /**
  * Everything the IPC router can serve, assembled here so each feature module
  * stays free of Electron imports.
@@ -100,12 +129,12 @@ function createMainWindow(): void {
  * The credential store is created up front, but it only reads from disk on
  * demand, so an unconfigured machine pays nothing for it.
  *
- * The domain provider is created *per call*, not once at startup: it needs the
- * API key, and the key can change (or be cleared) while the app is running.
- * Building it lazily is what makes "save a new key, then refresh the domain page"
- * use the new key instead of the one that happened to be present at launch.
+ * The Receiving provider is created *per run*, not once at startup: it needs the
+ * API key, and the key can change (or be cleared) while the app is running. That is
+ * what makes "save a new key, then sync" use the new key rather than the one that
+ * happened to be present at launch.
  */
-function buildHandlers(archive: MailDatabase): IpcHandlerMap {
+function buildServices(archive: MailDatabase): AppServices {
   const store = createCredentialStore({
     file: join(app.getPath('userData'), 'credentials', 'api-key.json'),
     protector: createSafeStorageProtector(safeStorage),
@@ -113,38 +142,82 @@ function buildHandlers(archive: MailDatabase): IpcHandlerMap {
   // §7.9: credential and domain writes are audited. A missing archive would be
   // fatal before this point, so the writer always has its table.
   const audit = createAuditWriter({ database: archive })
-  const repository = createDomainRepository({ database: archive })
+  const domainRepository = createDomainRepository({ database: archive })
+  const mailRepository = createMailRepository({ database: archive })
+  const syncState = createSyncStateRepository({ database: archive })
+  const settingsStore = createSettingsStore({ database: archive })
 
-  return {
+  const sync = createSyncService({
+    provider: () => providerFromStore(store),
+    repository: mailRepository,
+    syncState,
+    settings: settingsStore,
+    mailCount: () =>
+      (archive.prepare('SELECT COUNT(*) AS n FROM received_emails').get() as { n: number }).n,
+    /**
+     * Whether a receiving channel exists, from the local mirror of
+     * `capabilities.receiving` — never from an empty mail list (A-09, A-10).
+     *
+     * `null` when nothing is known yet: an empty table on a fresh install is
+     * reported as "not known" rather than "no channel", so the inbox says "还没配置"
+     * instead of blaming the user's Resend setup.
+     */
+    receiving: async () => {
+      const domains = domainRepository.list()
+      if (domains.length === 0) return null
+      return domains.some((domain) => domain.canReceive)
+    },
+    logger: logger.child('sync'),
+  })
+
+  scheduler = sync.createScheduler()
+
+  const handlers: IpcHandlerMap = {
     ...createCredentialHandlers({
       store,
       probe: createSdkApiKeyProbe(),
       audit,
       logger: logger.child('credential'),
+      /**
+       * A newly saved key must produce mail promptly.
+       *
+       * The launch pass already ran — before any key existed — and failed with
+       * `AUTH_INVALID`, so the scheduler's next tick is up to a minute away. §9's
+       * "30 秒内都出现" applies to this run more than any other: it is the first one
+       * every new user has. Clearing the key triggers a run too, which records the
+       * expected `AUTH_INVALID` instead of leaving a stale success on screen.
+       */
+      onCredentialChanged: () => {
+        void sync.run({ full: false }).catch((error: unknown) => {
+          logger.warn({ module: 'sync', operation: 'post-credential', error })
+        })
+      },
     }),
 
     ...createDomainHandlers({
       service: createDomainService({
-        // Resolved per call: the provider needs the API key, and the key can be
-        // replaced or cleared while the app runs. Caching it would make the
-        // domain page keep using the key that happened to exist at startup.
         provider: () => providerFromStore(store),
-        repository,
+        repository: domainRepository,
         audit,
         logger: logger.child('domain'),
       }),
     }),
+
+    ...createSettingsHandlers({ store: settingsStore }),
+    ...createSyncHandlers({ service: sync }),
   }
+
+  return { handlers, sync, syncState }
 }
 
 /**
- * Builds a domain provider for the currently stored key.
+ * Builds a provider for the currently stored key.
  *
  * An unconfigured app gets `AUTH_INVALID` rather than a request with an empty
  * key: §8 routes that code to the credential banner, which is the action the
  * user actually needs to take.
  */
-async function providerFromStore(store: CredentialStore): Promise<DomainProvider> {
+async function providerFromStore(store: CredentialStore) {
   const apiKey = await store.read()
   if (apiKey === null || apiKey.length === 0) {
     throw new AppErrorException(
@@ -153,6 +226,41 @@ async function providerFromStore(store: CredentialStore): Promise<DomainProvider
     )
   }
   return createSdkProvider({ apiKey })
+}
+
+/**
+ * The launch sequence: one compensation pass, then the polling loop.
+ *
+ * **One pass, not two.** An earlier version called `runStartupSync` *and* started the
+ * scheduler, so both ran concurrently; the loser was refused as "busy" and — at the
+ * time — reported `ok`, which made a dropped round look like a clean one. Now the
+ * scheduler owns the launch pass: it reads `syncOnLaunch`, and B-14's
+ * `planStartupSync` decides whether that pass is the cheap scan or the full
+ * compensation.
+ *
+ * `syncOnLaunch` is honoured rather than bypassed. The old code called
+ * `runStartupSync` unconditionally, so the switch only suppressed a *second* pass — the
+ * user's "do not sync on launch" was being ignored by the pass that actually mattered
+ * (and `tests/core/startup.test.ts` locked that bypass in, which is why it survived).
+ *
+ * The pass is not awaited: B-14's compensation is a background activity, and blocking
+ * the window on a slow network would make "冷启动 < 3s" depend on Resend. The status bar
+ * reports the outcome either way, because every round is recorded in `sync_state`.
+ */
+function startSync(services: AppServices): void {
+  const record = services.syncState.read()
+  // B-14's decision, made once here: the scheduler knows when to run, not what kind of
+  // pass to run first. Reading two fields once also keeps `lastSuccessAt` and `status`
+  // from being taken from two different snapshots.
+  const plan = planStartupSync({ lastSuccessAt: record.lastSuccessAt, status: record.status })
+
+  logger.info({
+    module: 'sync',
+    operation: 'sync.startup',
+    message: plan.full ? `Full compensation scan (${plan.reason})` : 'Incremental sync',
+  })
+
+  scheduler?.start({ startupFull: plan.full })
 }
 
 const hasLock = acquireSingleInstance({
@@ -168,9 +276,11 @@ if (hasLock) {
 
   void app.whenReady().then(() => {
     database = openArchive()
-    const router = createIpcRouter(buildHandlers(database), logger.child('ipc'))
+    const services = buildServices(database)
+    const router = createIpcRouter(services.handlers, logger.child('ipc'))
     registerIpcHandlers(ipcMain, router)
     createMainWindow()
+    startSync(services)
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createMainWindow()
@@ -187,6 +297,8 @@ if (hasLock) {
   })
 
   app.on('will-quit', () => {
+    scheduler?.stop()
+    scheduler = null
     if (database !== null) {
       closeDatabase(database)
       database = null
