@@ -50,16 +50,8 @@ export interface AttachmentLookup extends AttachmentRecord {
   resendEmailId: string
 }
 
-/** What the download needs to know about the mail it came from. */
-export interface AttachmentMailRef {
-  /** The provider's mail id. */
-  resendEmailId: string
-}
-
 export interface AttachmentRepositoryOptions {
   database: MailDatabase
-  /** Injected so tests are not clock-dependent. */
-  now?: () => Date
 }
 
 export interface AttachmentRepository {
@@ -67,8 +59,6 @@ export interface AttachmentRepository {
   listForEmail(emailId: string): AttachmentRecord[]
   /** One attachment with its mail's provider id, or `null`. */
   findById(id: string): AttachmentLookup | null
-  /** The mail a local attachment belongs to, or `null` for an unknown id. */
-  findMailByAttachment(id: string): AttachmentMailRef | null
   /** Marks the bytes as saved. Clears any previous error. */
   markDone(input: { id: string; localPath: string }): void
   /**
@@ -164,12 +154,6 @@ export function createAttachmentRepository(
        JOIN received_emails e ON e.id = a.email_id
       WHERE a.id = ?`,
   )
-  const findMailStatement = database.prepare(
-    `SELECT e.resend_email_id
-       FROM attachments a
-       JOIN received_emails e ON e.id = a.email_id
-      WHERE a.id = ?`,
-  )
   /**
    * Marking `done` clears `error_message`.
    *
@@ -207,11 +191,6 @@ export function createAttachmentRepository(
       const row = findStatement.get(id) as LookupRow | undefined
       if (row === undefined) return null
       return { ...toRecord(row), resendEmailId: row.resend_email_id }
-    },
-
-    findMailByAttachment(id) {
-      const row = findMailStatement.get(id) as { resend_email_id: string } | undefined
-      return row === undefined ? null : { resendEmailId: row.resend_email_id }
     },
 
     markDone(input) {

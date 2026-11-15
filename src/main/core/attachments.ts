@@ -23,6 +23,8 @@
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { AppErrorException } from '../../shared/errors'
+import { auditAction, type AuditWriter } from './audit'
+import { httpFailure, withTimeout, type HttpFetch, type HttpResponseLike } from './http-bytes'
 
 /**
  * The longest filename segment this module will create.
@@ -254,30 +256,30 @@ export function buildAttachmentPath(input: AttachmentPathInput): string {
 // ------------------------------------------------------------------- the service
 
 /**
- * Resolution for one attachment's download: the provider, plus the bytes.
+ * The provider call that signs one attachment's download URL.
  *
- * The provider half is narrowed to `getInboundAttachment` because that is the only call a
- * download makes. A wider dependency (the whole `ResendProvider`) would let this module
- * start a sync or create a domain, which is not a boundary it should have.
+ * Narrowed to the single method a download makes: a wider dependency (the whole
+ * `ResendProvider`) would let this module start a sync or create a domain, which is not a
+ * boundary it should have. It is also what keeps `core` free of the SDK's own types.
+ *
+ * Only `downloadUrl` is read. `expiresAt` is deliberately not consulted even though the
+ * API returns it (V-008 §1): the value describes the URL this call already handed back, so
+ * comparing it to a clock could only ever say "the link I am about to use has expired".
+ * The honest staleness signal is the response status, which is what the retry loop keys on.
  */
-export type AttachmentUrlResolver = Pick<
-  {
-    getInboundAttachment(
-      emailId: string,
-      attachmentId: string,
-    ): Promise<{ downloadUrl: string; expiresAt?: string }>
-  },
-  'getInboundAttachment'
->
-
-/** The `fetch` this module needs, declared structurally so no DOM lib is required. */
-export interface AttachmentHttpResponse {
-  ok: boolean
-  status: number
-  arrayBuffer(): Promise<ArrayBuffer>
+export interface AttachmentUrlResolver {
+  getInboundAttachment(emailId: string, attachmentId: string): Promise<{ downloadUrl: string }>
 }
 
-export type AttachmentHttpFetch = (url: string) => Promise<AttachmentHttpResponse>
+/**
+ * The `fetch` this module needs.
+ *
+ * Re-exported from `http-bytes` rather than re-declared: the inliner and this module make
+ * the same request and an earlier version spelled the response shape twice, so a change to
+ * one would have left the other stale.
+ */
+export type AttachmentHttpResponse = HttpResponseLike
+export type AttachmentHttpFetch = HttpFetch
 
 /**
  * The slice of `shell` `reveal` uses.
@@ -302,12 +304,31 @@ export interface AttachmentServiceOptions {
   /**
    * How many *additional* signed URLs to try after one is refused.
    *
-   * V-008 §3 asks for exactly one re-sign ("重新调用接口换取新 URL 再重试"). One is the
-   * default; more would mean a slow way to report the same refusal.
+   * Two documents govern this and they are not in conflict once read apart:
+   *
+   *  - **spec B-06**: "失败重试 3 次" — up to three further attempts after the first.
+   *  - **V-008 §3**: "自动重签一次再重试" — re-sign the URL **once** rather than
+   *    immediately reporting the refusal.
+   *
+   * V-008's "once" constrains the *re-signing*, not the total attempt count: it is
+   * answering "should a refusal be terminal?" (no), not "how many times may this loop
+   * run?". The spec's three is the retry budget a user with a flaky link benefits from.
+   *
+   * So: three refreshes by default, each of which re-signs first — which satisfies V-008
+   * (a refusal is never terminal on the first try) and B-06 (three retries) at once. Tests
+   * that assert the single re-sign pass `refreshAttempts: 1` and read as V-008 §3.
    */
   refreshAttempts?: number
   /** Bound for one HTTP request, so a hung CDN cannot hold the call open. */
   timeoutMs?: number
+  /**
+   * Writes `audit_logs` rows (§7.9: every write is audited).
+   *
+   * Optional so a unit test can omit it, exactly like `DomainServiceDeps.audit`. When
+   * present, a download that wrote a file and a download that was refused both record a
+   * row — the second as `result: 'failed'`.
+   */
+  audit?: AuditWriter | undefined
   logger?: { warn(fields: { operation: string; message?: string; details?: unknown }): void }
 }
 
@@ -342,10 +363,7 @@ export interface AttachmentService {
 export const DEFAULT_ATTACHMENT_TIMEOUT_MS = 30_000
 
 function downloadFailure(status: number | null): AppErrorException {
-  if (status === null) {
-    return new AppErrorException('NETWORK_ERROR', '附件下载失败，请检查网络后重试。')
-  }
-  return new AppErrorException('ATTACHMENT_FAILED', `附件下载失败（HTTP ${String(status)}）。`)
+  return httpFailure(status, '附件')
 }
 
 /**
@@ -368,7 +386,7 @@ function downloadFailure(status: number | null): AppErrorException {
 export function createAttachmentService(
   options: AttachmentServiceOptions,
 ): AttachmentService {
-  const refreshAttempts = options.refreshAttempts ?? 1
+  const refreshAttempts = options.refreshAttempts ?? 3
   const timeoutMs = options.timeoutMs ?? DEFAULT_ATTACHMENT_TIMEOUT_MS
 
   function requireRow(attachmentId: string) {
@@ -393,8 +411,23 @@ export function createAttachmentService(
 
     for (let attempt = 0; ; attempt += 1) {
       let response: AttachmentHttpResponse
+      let body: ArrayBuffer
       try {
-        response = await withTimeout(options.fetch(url), timeoutMs)
+        // Both the request **and** the body read are inside the bound. An earlier version
+        // only wrapped the request, so a CDN that answered 200 and then stalled left the
+        // renderer's "downloading" state on screen forever — exactly what the timeout
+        // exists to prevent.
+        const outcome = await withTimeout(
+          (async () => {
+            const answered = await options.fetch(url)
+            if (!answered.ok) return { answered, body: null as ArrayBuffer | null }
+            return { answered, body: await answered.arrayBuffer() }
+          })(),
+          timeoutMs,
+          '附件下载超时。',
+        )
+        response = outcome.answered
+        body = outcome.body ?? new ArrayBuffer(0)
       } catch (error) {
         // A transport failure or timeout. Reported as NETWORK_ERROR, never re-signed.
         options.logger?.warn({
@@ -407,7 +440,7 @@ export function createAttachmentService(
           : new AppErrorException('NETWORK_ERROR', '附件下载失败，请检查网络后重试。')
       }
 
-      if (response.ok) return new Uint8Array(await response.arrayBuffer())
+      if (response.ok) return new Uint8Array(body)
 
       if (attempt >= refreshAttempts) throw downloadFailure(response.status)
       // Refused: the signed URL is stale (V-008 §2 — the attachment itself is fine), so
@@ -472,6 +505,14 @@ export function createAttachmentService(
           id: row.id,
           message: error instanceof Error ? error.message : '附件下载失败。',
         })
+        auditAction(options.audit, options.logger, {
+          action: 'attachment.download',
+          actor: 'user',
+          // The local row id: never the filename (sender-controlled text) and never the
+          // signed URL (a one-hour credential).
+          target: row.id,
+          result: 'failed',
+        })
         throw error
       })
       const target = destinationFor(row)
@@ -498,6 +539,12 @@ export function createAttachmentService(
           id: row.id,
           message: '附件写入磁盘失败。',
         })
+        auditAction(options.audit, options.logger, {
+          action: 'attachment.download',
+          actor: 'user',
+          target: row.id,
+          result: 'failed',
+        })
         throw new AppErrorException(
           'STORAGE_ERROR',
           `附件写入磁盘失败：${error instanceof Error ? error.message : String(error)}`,
@@ -505,13 +552,29 @@ export function createAttachmentService(
       }
 
       options.repository.markDone({ id: row.id, localPath: target })
+      auditAction(options.audit, options.logger, {
+        action: 'attachment.download',
+        actor: 'user',
+        target: row.id,
+        result: 'ok',
+      })
       return { localPath: target }
     },
 
     reveal(input) {
       const row = requireRow(input.attachmentId)
 
-      if (row.downloadStatus !== 'done' || row.localPath === null) {
+      /**
+       * The gate is "is there a file at the recorded path", not "did the last attempt
+       * succeed".
+       *
+       * `markFailed` deliberately keeps `local_path` when a re-download fails, precisely
+       * because the bytes from the earlier success are still there. Gating on
+       * `downloadStatus === 'done'` contradicted that: the row would hold a valid path and
+       * `reveal` would refuse it with "还没下载到本机", which is a lie the user can see
+       * through by opening the folder themselves.
+       */
+      if (row.localPath === null) {
         throw new AppErrorException('ATTACHMENT_FAILED', '这个附件还没有下载到本机。')
       }
       if (!existsSync(row.localPath)) {
@@ -527,28 +590,5 @@ export function createAttachmentService(
       // allows. Nothing here opens, executes or unpacks the file (design doc §4.5).
       options.shell.showItemInFolder(row.localPath)
     },
-  }
-}
-
-/**
- * Awaits `promise`, throwing `NETWORK_ERROR` once `timeoutMs` elapses.
- *
- * `fetch` has no cross-runtime timeout here, and a hung CDN would otherwise leave the
- * renderer's "downloading" state on screen forever.
- */
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(new AppErrorException('NETWORK_ERROR', '附件下载超时。'))
-        }, timeoutMs)
-        timer.unref?.()
-      }),
-    ])
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
   }
 }

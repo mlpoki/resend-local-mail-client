@@ -71,7 +71,7 @@ function harness() {
       return `local-${String(counter)}`
     },
   })
-  const attachments = createAttachmentRepository({ database, now: NOW })
+  const attachments = createAttachmentRepository({ database })
   return { database, mail, attachments }
 }
 

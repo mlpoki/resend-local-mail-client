@@ -1,4 +1,5 @@
 import { AppErrorException } from '../../../shared/errors'
+import { httpFailure, withTimeout, type HttpFetch, type HttpResponseLike } from '../http-bytes'
 import { bareMessageId } from '../threading'
 import type { InboundAttachmentRef } from '../../resend/provider'
 
@@ -291,14 +292,14 @@ export async function inlineCidImages(
 
 // ------------------------------------------------------------ the HTTP downloader
 
-/** The `fetch` this module needs, declared structurally so no DOM lib is required. */
-export interface InlineImageHttpResponse {
-  ok: boolean
-  status: number
-  arrayBuffer(): Promise<ArrayBuffer>
-}
-
-export type InlineImageHttpFetch = (url: string) => Promise<InlineImageHttpResponse>
+/**
+ * The `fetch` this module needs.
+ *
+ * Aliased from `core/http-bytes` rather than re-declared: B-06's attachment service makes
+ * the same request, and the two response shapes drifted the moment one gained a field.
+ */
+export type InlineImageHttpResponse = HttpResponseLike
+export type InlineImageHttpFetch = HttpFetch
 
 /**
  * Resolves the signed URL for one embedded attachment.
@@ -338,10 +339,7 @@ export interface InlineImageInlinerOptions {
 
 /** One failed attempt, as the error the caller's log will carry. */
 function downloadFailure(status: number | null): AppErrorException {
-  if (status === null) {
-    return new AppErrorException('NETWORK_ERROR', '图片下载失败，请检查网络后重试。')
-  }
-  return new AppErrorException('ATTACHMENT_FAILED', `图片下载失败（HTTP ${String(status)}）。`)
+  return httpFailure(status, '图片')
 }
 
 /**
@@ -368,7 +366,7 @@ export function createInlineImageInliner(
   ): Promise<{ bytes: Uint8Array } | { status: number }> {
     let response: InlineImageHttpResponse
     try {
-      response = await withTimeout(options.fetch(url), timeoutMs)
+      response = await withTimeout(options.fetch(url), timeoutMs, '图片下载超时。')
     } catch {
       // A transport-level rejection or a timeout: §8's offline bucket. Retrying the
       // URL cannot help, so the caller sees NETWORK_ERROR and the image is skipped.
@@ -397,26 +395,3 @@ export function createInlineImageInliner(
 /** Default bound for one image request. Matches the domain client's own bound. */
 export const DEFAULT_INLINE_IMAGE_TIMEOUT_MS = 15_000
 
-/**
- * Awaits `promise`, rejecting as `NETWORK_ERROR` once `timeoutMs` elapses.
- *
- * `fetch` has no cross-runtime timeout option here, and a hung CDN would otherwise
- * hold a sync round open indefinitely — the scheduler refuses to start a second round
- * while one is in flight, so one stuck image means no mail arrives at all.
- */
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(new AppErrorException('NETWORK_ERROR', '图片下载超时。'))
-        }, timeoutMs)
-        timer.unref?.()
-      }),
-    ])
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
-  }
-}

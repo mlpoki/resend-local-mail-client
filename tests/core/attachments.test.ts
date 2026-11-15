@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { AppErrorException } from '../../src/shared/errors'
 import { cleanupDatabases, freshDatabase } from '../db/temporary-database'
+import { createAuditWriter } from '../../src/main/core/audit'
 import { createMailRepository } from '../../src/main/db/mail.repo'
 import { createAttachmentRepository } from '../../src/main/db/attachments.repo'
 import {
@@ -396,6 +397,8 @@ function serviceHarness(options: {
   downloaderOptions?: Parameters<typeof downloader>[0]
   shell?: { showItemInFolder(path: string): void }
   detail?: Partial<InboundDetail>
+  /** Pins the re-sign budget; omitted means the service's own default (spec B-06's 3). */
+  refreshAttempts?: number
   /** Runs before the service is built, so a test can seed a file on disk. */
   beforeService?: (root: string) => void
 } = {}): ServiceHarness {
@@ -416,6 +419,9 @@ function serviceHarness(options: {
       downloaded.provider as unknown as Pick<InboundProvider, 'getInboundAttachment'>,
     fetch: downloaded.fetch,
     shell: options.shell ?? { showItemInFolder: () => {} },
+    ...(options.refreshAttempts === undefined
+      ? {}
+      : { refreshAttempts: options.refreshAttempts }),
   })
 
   return {
@@ -479,10 +485,45 @@ describe('attachment download', () => {
     expect(existsSync(result.localPath)).toBe(true)
   })
 
+  it("gives a flaky link the spec's three retries before giving up", async () => {
+    // spec B-06's "失败重试 3 次": four requests in total (the first plus three refreshes).
+    // V-008 §3's "重签一次" is about a refusal never being terminal on the first try, not
+    // about capping the budget — the two read together, not against each other.
+    //
+    // Refusals on versions 1-3 mean the *fourth* signed URL succeeds. That is the assertion:
+    // a single re-sign would have given up here, which is exactly what the spec forbids.
+    const harness = serviceHarness({ downloaderOptions: { refuseVersions: [1, 2, 3] } })
+
+    const result = await harness.service.download({ attachmentId: harness.attachmentId })
+
+    expect(harness.downloaded.requested).toHaveLength(4)
+    expect(result.localPath).toBeTruthy()
+    expect(harness.repository.findById(harness.attachmentId)?.downloadStatus).toBe('done')
+  })
+
+  it('gives up after four failed attempts, which is three retries', async () => {
+    // The other end of the same budget: everything refused means it stops at four requests
+    // rather than looping, and lands on the retryable `failed` state.
+    const harness = serviceHarness({
+      downloaderOptions: { refuseVersions: [1, 2, 3, 4, 5] },
+    })
+
+    await expect(
+      harness.service.download({ attachmentId: harness.attachmentId }),
+    ).rejects.toMatchObject({ code: 'ATTACHMENT_FAILED' })
+
+    expect(harness.downloaded.requested).toHaveLength(4)
+    expect(harness.repository.findById(harness.attachmentId)?.downloadStatus).toBe('failed')
+  })
+
   it('fails after the refreshed link is refused too, and leaves a retry entry', async () => {
     // The ticket's third checkbox: "签名 URL 过期后重取一次再失败，状态落 failed 并保留可
-    // 重试入口". Two refusals is one refresh, which is the documented budget.
-    const harness = serviceHarness({ downloaderOptions: { refuseVersions: [1, 2] } })
+    // 重试入口". The single-re-sign reading is asserted explicitly here by pinning the
+    // budget to 1, which is the strictest interpretation of V-008 §3.
+    const harness = serviceHarness({
+      downloaderOptions: { refuseVersions: [1, 2] },
+      refreshAttempts: 1,
+    })
 
     await expect(
       harness.service.download({ attachmentId: harness.attachmentId }),
@@ -491,7 +532,7 @@ describe('attachment download', () => {
     const row = harness.repository.findById(harness.attachmentId)
     expect(row).toMatchObject({ downloadStatus: 'failed', localPath: null })
     expect(row?.errorMessage).toBeTruthy()
-    // One retry only: a third request would be a second refresh.
+    // One refresh only, so two requests: a third would be a second re-sign.
     expect(harness.downloaded.requested).toHaveLength(2)
   })
 
@@ -512,8 +553,13 @@ describe('attachment download', () => {
 
   it('retries a failed attachment on the next attempt', async () => {
     // "保留可重试入口" means the same call works later. A second service with a healthy
-    // downloader proves the row is not stuck.
-    const failing = serviceHarness({ downloaderOptions: { refuseVersions: [1, 2] } })
+    // downloader proves the row is not stuck. The budget is pinned to 1 so the first service
+    // exhausts it — otherwise the default three retries would succeed within the same call,
+    // which is the point of the next test rather than this one.
+    const failing = serviceHarness({
+      downloaderOptions: { refuseVersions: [1, 2] },
+      refreshAttempts: 1,
+    })
     await expect(
       failing.service.download({ attachmentId: failing.attachmentId }),
     ).rejects.toBeTruthy()
@@ -619,7 +665,10 @@ describe('attachment download', () => {
   })
 
   it('clears a previous failure message when a retry succeeds', async () => {
-    const harness = serviceHarness({ downloaderOptions: { refuseVersions: [1, 2] } })
+    const harness = serviceHarness({
+      downloaderOptions: { refuseVersions: [1, 2, 3, 4] },
+      refreshAttempts: 1,
+    })
     await expect(
       harness.service.download({ attachmentId: harness.attachmentId }),
     ).rejects.toBeTruthy()
@@ -654,6 +703,33 @@ describe('attachment download', () => {
     const directory = harness.root
     const leftovers = readdirSync(directory).filter((name) => name.endsWith('.part'))
     expect(leftovers).toEqual([])
+    expect(harness.repository.findById(harness.attachmentId)?.downloadStatus).toBe('failed')
+  })
+
+  it('bounds the body read, not just the request', async () => {
+    // A CDN can answer 200 and then stall mid-body. An earlier version wrapped only the
+    // `fetch` call, so `arrayBuffer()` could hang forever and the renderer's "downloading"
+    // state never resolved — exactly what the timeout exists to prevent.
+    const harness = serviceHarness()
+    const hanging = createAttachmentService({
+      root: harness.root,
+      repository: harness.repository,
+      provider: async () =>
+        downloader().provider as unknown as Pick<InboundProvider, 'getInboundAttachment'>,
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        // Never settles: the test would hang without the bound.
+        arrayBuffer: () => new Promise<ArrayBuffer>(() => {}),
+      }),
+      shell: { showItemInFolder: () => {} },
+      timeoutMs: 30,
+    })
+
+    await expect(
+      hanging.download({ attachmentId: harness.attachmentId }),
+    ).rejects.toMatchObject({ code: 'NETWORK_ERROR' })
+
     expect(harness.repository.findById(harness.attachmentId)?.downloadStatus).toBe('failed')
   })
 
@@ -706,6 +782,33 @@ describe('attachment download', () => {
 
     expect(harness.repository.findById(harness.attachmentId)?.downloadStatus).toBe('failed')
   })
+
+  it('never puts a filename, a path or a signed URL in the log', async () => {    // §7 invariant 1 covers credentials, but a signed URL *is* a credential for one hour
+    // and a sender-controlled filename can carry newlines and control characters into a
+    // JSON line. The log line names the local row id and nothing else derived from the
+    // mail, which is also what makes a log safe to paste into a bug report.
+    const records: unknown[] = []
+    const harness = serviceHarness({ downloaderOptions: { transportFails: true } })
+    const logging = createAttachmentService({
+      root: harness.root,
+      repository: harness.repository,
+      provider: async () =>
+        downloader().provider as unknown as Pick<InboundProvider, 'getInboundAttachment'>,
+      fetch: downloader({ transportFails: true }).fetch,
+      shell: { showItemInFolder: () => {} },
+      logger: { warn: (fields) => records.push(fields) },
+    })
+
+    await expect(
+      logging.download({ attachmentId: harness.attachmentId }),
+    ).rejects.toBeTruthy()
+
+    const serialised = JSON.stringify(records)
+    expect(serialised).toContain(harness.attachmentId)
+    expect(serialised).not.toContain('invoice.pdf')
+    expect(serialised).not.toContain('fake.invalid')
+    expect(serialised).not.toContain(harness.root.replace(/\\/g, '\\\\'))
+  })
 })
 
 describe('attachment reveal', () => {
@@ -755,5 +858,129 @@ describe('attachment reveal', () => {
     expect(() => harness.service.reveal({ attachmentId: 'nope' })).toThrow(
       expect.objectContaining({ code: 'INVALID_ARGUMENT' }),
     )
+  })
+
+  it('still reveals a file when a later re-download failed', async () => {
+    // `markFailed` deliberately keeps `local_path`, because the bytes from the earlier
+    // success are still on disk. Gating `reveal` on `downloadStatus === 'done'` contradicted
+    // that: the row held a valid path and reveal refused it with "还没下载到本机" — a lie the
+    // user can disprove by opening the folder themselves.
+    const calls: string[] = []
+    const harness = serviceHarness({
+      shell: { showItemInFolder: (path) => calls.push(path) },
+    })
+    const downloaded = await harness.service.download({ attachmentId: harness.attachmentId })
+
+    // A re-download that fails, as the stale-URL path does.
+    harness.repository.markFailed({ id: harness.attachmentId, message: '网络中断' })
+    expect(harness.repository.findById(harness.attachmentId)).toMatchObject({
+      downloadStatus: 'failed',
+      localPath: downloaded.localPath,
+    })
+
+    harness.service.reveal({ attachmentId: harness.attachmentId })
+    expect(calls).toEqual([downloaded.localPath])
+  })
+})
+
+describe('attachment audit', () => {
+  /** A migrated database plus the real audit writer, wired the way `index.ts` does. */
+  function freshDatabaseWithAudit() {
+    const database = freshDatabase('mail-attach-audit-')
+    const audit = createAuditWriter({ database })
+    return { database, audit }
+  }
+
+  function serviceHarnessWithAudit(
+    database: ReturnType<typeof freshDatabase>,
+    downloaderOptions: Parameters<typeof downloader>[0] = {},
+    refreshAttempts?: number,
+  ) {
+    const root = temporaryRoot()
+    const mail = createMailRepository({
+      database,
+      now: () => new Date('2026-11-08T12:00:00.000Z'),
+    })
+    const saved = mail.saveInbound(inboundDetail())
+    const repository = createAttachmentRepository({ database })
+    const downloaded = downloader(downloaderOptions)
+    const audit = createAuditWriter({ database })
+
+    const service = createAttachmentService({
+      root,
+      repository,
+      provider: async () =>
+        downloaded.provider as unknown as Pick<InboundProvider, 'getInboundAttachment'>,
+      fetch: downloaded.fetch,
+      shell: { showItemInFolder: () => {} },
+      audit,
+      ...(refreshAttempts === undefined ? {} : { refreshAttempts }),
+    })
+
+    return {
+      service,
+      root,
+      emailId: saved.id,
+      attachmentId: repository.listForEmail(saved.id)[0]!.id,
+    }
+  }
+
+  it('records a successful download in audit_logs', async () => {
+    // §7.9 is a security invariant ("违反任意一条即为缺陷"): every write is audited. A
+    // download writes a *file* outside the database, which is precisely the kind of action
+    // an audit trail exists for.
+    const { database } = freshDatabaseWithAudit()
+    const harness = serviceHarnessWithAudit(database)
+
+    await harness.service.download({ attachmentId: harness.attachmentId })
+
+    const rows = database
+      .prepare('SELECT action, actor, target, result FROM audit_logs')
+      .all() as { action: string; actor: string; target: string; result: string }[]
+    expect(rows).toEqual([
+      {
+        action: 'attachment.download',
+        actor: 'user',
+        target: harness.attachmentId,
+        result: 'ok',
+      },
+    ])
+  })
+
+  it('records a refused download as a failed audit row', async () => {
+    // "We tried and could not" is as worth auditing as "we did", and `result` is the column
+    // for the distinction.
+    const { database } = freshDatabaseWithAudit()
+    const harness = serviceHarnessWithAudit(database, { refuseVersions: [1, 2] }, 1)
+
+    await expect(
+      harness.service.download({ attachmentId: harness.attachmentId }),
+    ).rejects.toBeTruthy()
+
+    const rows = database.prepare('SELECT action, target, result FROM audit_logs').all() as {
+      action: string
+      target: string
+      result: string
+    }[]
+    expect(rows).toEqual([
+      { action: 'attachment.download', target: harness.attachmentId, result: 'failed' },
+    ])
+  })
+
+  it('names only the local row id, never the filename or the URL', async () => {
+    // The audit table is a durable record and `target` is free text. A sender-controlled
+    // filename or a signed URL there would outlive the mail it describes.
+    const { database } = freshDatabaseWithAudit()
+    const harness = serviceHarnessWithAudit(database)
+
+    await harness.service.download({ attachmentId: harness.attachmentId })
+
+    const rows = database.prepare('SELECT target FROM audit_logs').all() as { target: string }[]
+    expect(rows).toHaveLength(1)
+    for (const row of rows) {
+      expect(row.target).toBe(harness.attachmentId)
+      expect(row.target).not.toContain('invoice.pdf')
+      expect(row.target).not.toContain('http')
+    }
   })
 })

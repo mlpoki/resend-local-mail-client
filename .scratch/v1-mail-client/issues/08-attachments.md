@@ -19,7 +19,7 @@
 
 **验收证据**
 
-- `pnpm test`：606 个测试全绿（新增 57 个）。
+- `pnpm test`：614 个测试全绿（新增 65 个）。
 - `pnpm typecheck`：`tsc` 与 `vue-tsc` 均干净。
 - `node scripts/e2e-attachments.mjs`：**16/16 PASS**，跑的是真实 Resend 账户（4 个真实附件，
   含两个 101 KB 的 PDF）。
@@ -62,4 +62,39 @@
   在模块边界用桩断言（`refuseVersions: [1,2]`），真链路上确认的是首次签发的 URL 可用这一半。
 - 10：`attachment.download` / `attachment.reveal` 通道已可用，但详情页的附件列表（真实扩展名 + 大小
   + 点击下载 + 重试按钮）是 10 的界面工作。仓储的 `listForEmail` 已经能供它读四态。
+
+### 2026-11-15 · 双轴自查（`/code-review`）修掉的四处
+
+`/code-review` 的两个子 agent 各跑了一遍。Spec 轴找出**三个真缺陷**，Standards 轴找出一条硬违规
+（§7.9 未审计）与四组重复代码。逐条：
+
+1. **`reveal` 拒绝了一个其实在磁盘上的文件**（Spec 轴，真缺陷）。`markFailed` 故意保留
+   `local_path`（重下失败不该让已下好的文件变成孤儿），但 `reveal` 只认 `downloadStatus='done'`，
+   于是行里有有效路径、`reveal` 却说「还没下载到本机」。改为按「记录的路径上有没有文件」判定。
+   负向对照：把这行改回去，新测试立刻反红。
+2. **超时没罩住 body 读取**（Spec 轴，真缺陷）。`withTimeout` 只包了 `fetch`，
+   `arrayBuffer()` 在外面，于是 CDN 回 200 再卡住会让「下载中」永远不结束——正好是超时存在的理由。
+   改为把请求与读体一起计入预算。负向对照同样验证：改回去那个测试挂 5 秒后反红。
+3. **重试次数只做了 1 次，spec 要 3 次**（Spec 轴，真缺陷）。spec B-06 写「失败重试 3 次」，
+   V-008 §3 写「重签一次」。两者不是冲突：V-008 回答的是「拒绝能不能是终态」（不能），
+   不是「循环能跑几次」。默认改为 3 次重签（共 4 次请求），同时留 `refreshAttempts` 给需要
+   严格单次语义的测试。两个边界都补了测试：三次拒绝后成功、四次全拒绝后落 `failed`。
+4. **§7.9 没审计**（Standards 轴，硬违规）。§7.9 是「违反任意一条即为缺陷」，而下载写的是
+   **数据库之外的文件**，正是审计该管的事。新增 `attachment.download` 审计动作，成功与失败都记
+   （失败记 `result:'failed'`），`target` 只写本地行 id——不写文件名（发件人可控）也不写签名 URL
+   （一小时期凭据）。负向对照：删掉那行会有 3 个测试反红。
+
+另外按 Standards 轴删掉了两处死代码（`findMailByAttachment` / 未读取的 `now` 选项），
+并把 `withTimeout`、`httpFailure`、HTTP 响应类型、`fetch` 适配器四份重复实现收进
+`src/main/core/http-bytes.ts`——`inline-images.ts` 与 `attachments.ts` 原本各写一份，
+连 `timer.unref?.()` 都一样，差异只在超时文案。
+
+**仍然诚实标注的缺口**
+
+- **`listForEmail` 目前没有生产调用方**，所以 §8 的「附件项显示重试按钮」今天还渲染不出来。
+  让四态真正可查要经由 `mail.get`，而那是 10 的通道与界面工作；本票只保证**仓储层与通道层**四态可查，
+  并且重试入口是同一个 `attachment.download`（不需要新通道）。不为这件事提前改 §5 的 30 条通道表。
+- sync 写 `received_emails` 同样没有审计。那是票 06 留下的既有欠账，不是本票引入的；
+  本票只把自己的写路径补上，没有顺手改 06 的范围。
+
 

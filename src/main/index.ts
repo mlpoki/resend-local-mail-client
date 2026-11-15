@@ -2,11 +2,9 @@ import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createAuditWriter } from './core/audit'
-import {
-  createAttachmentService,
-  type AttachmentHttpFetch,
-} from './core/attachments'
+import { createAttachmentService } from './core/attachments'
 import { createDomainService } from './core/domains'
+import type { HttpFetch } from './core/http-bytes'
 import { createSyncService, type SyncService } from './core/sync/service'
 import { createInlineImageInliner, type InlineImageFetch } from './core/sync/inline-images'
 import { planStartupSync } from './core/sync/startup'
@@ -224,10 +222,12 @@ function buildServices(archive: MailDatabase): AppServices {
         root: join(app.getPath('userData'), 'attachments'),
         repository: attachmentRepository,
         provider: async () => providerFromStore(store),
-        fetch: attachmentFetch,
+        fetch: downloadFetch,
         // `showItemInFolder` and nothing else. The type only has this method, so a later
         // `openPath` would be a compile error rather than a quiet security regression.
         shell: { showItemInFolder: (path) => shell.showItemInFolder(path) },
+        // §7.9: a download writes a file outside the database, so it is audited.
+        audit,
         logger: logger.child('attachment'),
       }),
     }),
@@ -276,26 +276,19 @@ function inlineImagesForStore(store: CredentialStore): InlineImageFetch {
       const attachment = await provider.getInboundAttachment(resendEmailId, attachmentId)
       return { downloadUrl: attachment.downloadUrl }
     },
-    fetch: async (url) => {
-      const response = await fetch(url)
-      return {
-        ok: response.ok,
-        status: response.status,
-        arrayBuffer: async () => response.arrayBuffer(),
-      }
-    },
+    fetch: downloadFetch,
   })
 }
 
 /**
- * The B-06 HTTP adapter: one `fetch` behind the structural type `core` declares.
+ * One `fetch` adapter for every signed-URL download (B-05 and B-06).
  *
  * Deliberately a plain `fetch` and not the SDK's downloader — the signed URL is a
  * pre-authorised CDN link (V-001 §4), so it carries no credential and must not carry one.
- * Keeping the request here means `core/attachments.ts` has no `fetch` of its own and its
- * tests can serve bytes without a server.
+ * Both features share this one adapter so `core` never reaches for a global and a test can
+ * serve bytes without a server.
  */
-const attachmentFetch: AttachmentHttpFetch = async (url) => {
+const downloadFetch: HttpFetch = async (url) => {
   const response = await fetch(url)
   return {
     ok: response.ok,

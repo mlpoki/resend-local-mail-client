@@ -19,6 +19,15 @@ export type AuditAction =
   | 'domain.create'
   | 'domain.refresh'
   | 'domain.verify'
+  /**
+   * A file written to the attachment root (B-06).
+   *
+   * §7.9 requires every write to land here, and this is a *user-initiated* write that
+   * creates a file outside the database — the kind of action an audit trail exists for.
+   * Failed attempts are recorded too: "the archive refused to store this" is exactly as
+   * worth knowing as "it stored it", and `result: 'failed'` is the column for it.
+   */
+  | 'attachment.download'
 
 export interface AuditEntry {
   action: AuditAction
