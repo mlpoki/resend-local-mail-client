@@ -1,17 +1,23 @@
-import { app, BrowserWindow, ipcMain, safeStorage } from 'electron'
+import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createAuditWriter } from './core/audit'
+import {
+  createAttachmentService,
+  type AttachmentHttpFetch,
+} from './core/attachments'
 import { createDomainService } from './core/domains'
 import { createSyncService, type SyncService } from './core/sync/service'
 import { createInlineImageInliner, type InlineImageFetch } from './core/sync/inline-images'
 import { planStartupSync } from './core/sync/startup'
 import { createCredentialStore, createSafeStorageProtector, type CredentialStore } from './credentials'
+import { createAttachmentRepository } from './db/attachments.repo'
 import { createDomainRepository } from './db/domains.repo'
 import { createMailRepository } from './db/mail.repo'
 import { createSyncStateRepository } from './db/sync-state.repo'
 import { closeDatabase, openDatabase, type MailDatabase } from './db'
 import { getLogger, initAppLogger } from './log'
+import { createAttachmentHandlers } from './ipc/attachment'
 import { createCredentialHandlers } from './ipc/credential'
 import { createDomainHandlers } from './ipc/domain'
 import { createSettingsHandlers } from './ipc/settings'
@@ -145,6 +151,7 @@ function buildServices(archive: MailDatabase): AppServices {
   const audit = createAuditWriter({ database: archive })
   const domainRepository = createDomainRepository({ database: archive })
   const mailRepository = createMailRepository({ database: archive })
+  const attachmentRepository = createAttachmentRepository({ database: archive })
   const syncState = createSyncStateRepository({ database: archive })
   const settingsStore = createSettingsStore({ database: archive })
 
@@ -209,6 +216,21 @@ function buildServices(archive: MailDatabase): AppServices {
 
     ...createSettingsHandlers({ store: settingsStore }),
     ...createSyncHandlers({ service: sync }),
+    ...createAttachmentHandlers({
+      service: createAttachmentService({
+        // §4.5's directory: a sibling of `database/` and `logs/` under `userData`, so a
+        // backup that walks `userData` picks it up and a "where are my files" question
+        // has one answer.
+        root: join(app.getPath('userData'), 'attachments'),
+        repository: attachmentRepository,
+        provider: async () => providerFromStore(store),
+        fetch: attachmentFetch,
+        // `showItemInFolder` and nothing else. The type only has this method, so a later
+        // `openPath` would be a compile error rather than a quiet security regression.
+        shell: { showItemInFolder: (path) => shell.showItemInFolder(path) },
+        logger: logger.child('attachment'),
+      }),
+    }),
   }
 
   return { handlers, sync, syncState }
@@ -263,6 +285,23 @@ function inlineImagesForStore(store: CredentialStore): InlineImageFetch {
       }
     },
   })
+}
+
+/**
+ * The B-06 HTTP adapter: one `fetch` behind the structural type `core` declares.
+ *
+ * Deliberately a plain `fetch` and not the SDK's downloader — the signed URL is a
+ * pre-authorised CDN link (V-001 §4), so it carries no credential and must not carry one.
+ * Keeping the request here means `core/attachments.ts` has no `fetch` of its own and its
+ * tests can serve bytes without a server.
+ */
+const attachmentFetch: AttachmentHttpFetch = async (url) => {
+  const response = await fetch(url)
+  return {
+    ok: response.ok,
+    status: response.status,
+    arrayBuffer: async () => response.arrayBuffer(),
+  }
 }
 
 /**

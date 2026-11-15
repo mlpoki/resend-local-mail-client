@@ -25,12 +25,14 @@
     "spike:v008": "tsx spikes/v008-retention.ts",
     "spike:v009": "tsx spikes/v009-inline-images.ts",
     "spike:v010": "tsx spikes/v010-cid-matching.ts",
+    "spike:v011": "tsx spikes/v011-attachment-download.ts",
     "smoke": "tsx scripts/smoke.ts",
     "e2e:credentials": "node scripts/e2e-credentials.mjs",
     "e2e:credentials:edge": "node scripts/e2e-credentials-edge.mjs",
     "e2e:credentials:all": "node scripts/e2e-credentials.mjs && node scripts/e2e-credentials-edge.mjs",
     "e2e:domains": "node scripts/e2e-domains.mjs",
-    "e2e:sync": "node scripts/e2e-sync.mjs"
+    "e2e:sync": "node scripts/e2e-sync.mjs",
+    "e2e:attachments": "node scripts/e2e-attachments.mjs"
   },
   "dependencies": {
     "better-sqlite3": "13.0.3",

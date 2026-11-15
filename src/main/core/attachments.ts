@@ -1,0 +1,554 @@
+/**
+ * Attachment download and `reveal` (B-06).
+ *
+ * `docs/v1-scope.md` §6.2 and the design doc §4.5 fix the shape of this feature, and
+ * four of their rules are security invariants rather than preferences:
+ *
+ *  1. **A downloaded file lives under `userData/attachments/<emailId>/`.** There is no
+ *     user-chosen destination, so there is no directory picker to get wrong.
+ *  2. **The filename comes from the sender.** It is therefore cleaned before it is
+ *     ever joined to a path, and the joined path is checked against the root after
+ *     the fact — a sanitiser and a containment check are two different defences and
+ *     both are here.
+ *  3. **Nothing is executed.** `reveal` calls `shell.showItemInFolder` and nothing
+ *     else; there is no `openPath`, no `shell.openExternal`, no unzip.
+ *  4. **A signed URL expiring is not a terminal error.** §4.5: "过期后必须重新调用
+ *     接口换取新 URL 再重试，不得把「URL 过期」当作终态错误抛给用户".
+ *
+ * The status machine is the schema's own four values (`pending` / `done` / `failed` /
+ * `skipped`). `skipped` belongs to B-05 (an inline image it declined to inline); this
+ * module must never move a row *into* it, only leave it alone.
+ */
+
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
+import { AppErrorException } from '../../shared/errors'
+
+/**
+ * The longest filename segment this module will create.
+ *
+ * NTFS allows 255 UTF-16 code units per segment and Windows refuses a full path over
+ * 260 unless long paths are enabled. The attachment is prefixed with
+ * `<attachmentId>-`, and ids are UUID-shaped (36), so a 120-unit name leaves ample
+ * room for the prefix, the email id directory and the `userData` root while staying
+ * far below both limits.
+ */
+export const MAX_ATTACHMENT_FILENAME_LENGTH = 120
+
+/**
+ * Windows device names. A file called `CON` (or `CON.txt`) opens the console device
+ * rather than a file, and `NUL` silently discards writes — so a mail that names an
+ * attachment `NUL` would appear to download and then leave nothing on disk.
+ *
+ * `COM0`/`LPT0` are included even though they are not documented devices: some
+ * Windows versions resolve them, and a name that is merely unused costs nothing.
+ */
+const RESERVED_DEVICE_NAMES = new Set([
+  'CON',
+  'PRN',
+  'AUX',
+  'NUL',
+  'COM0',
+  'COM1',
+  'COM2',
+  'COM3',
+  'COM4',
+  'COM5',
+  'COM6',
+  'COM7',
+  'COM8',
+  'COM9',
+  'LPT0',
+  'LPT1',
+  'LPT2',
+  'LPT3',
+  'LPT4',
+  'LPT5',
+  'LPT6',
+  'LPT7',
+  'LPT8',
+  'LPT9',
+])
+
+/** Characters Windows refuses inside a filename, plus the control range. */
+const ILLEGAL_FILENAME_CHARS = /[<>:"|?*\u0000-\u001f]/g
+
+/**
+ * Turns a sender-supplied filename into one safe segment inside an attachment
+ * directory.
+ *
+ * Every step below answers a way the naive version writes outside the root or to the
+ * wrong place:
+ *
+ *  - **Take the last path component.** `../../evil.exe` and `C:\Windows\x` both become a
+ *    bare name. This is the traversal defence, and it runs *first* so nothing after it
+ *    has to reason about separators.
+ *  - **Replace illegal characters** rather than dropping them, so `a<b` and `a>b` do
+ *    not collapse into the same name.
+ *  - **Escape a reserved device name** by appending `_`, applied to the stem so
+ *    `CON.txt` becomes `CON_.txt`.
+ *  - **Trim trailing dots and spaces**, which Windows strips silently — leaving them
+ *    would mean two distinct-looking names hit one file.
+ *  - **Truncate the stem, not the extension**, because the extension is what tells the
+ *    user a `.pdf` is a PDF.
+ *  - **Fall back** when nothing survives, which a null or dot-only name does.
+ *
+ * `fallback` is supplied by the caller so it can be a name tied to the attachment
+ * (e.g. `attachment-3`) rather than a constant that collides across a mail.
+ */
+export function sanitiseAttachmentFilename(raw: string | null, fallback: string): string {
+  // Both separators, unconditionally: a `/` is legal in a Linux filename but this app
+  // only targets Windows, and treating `/` as structure is the safer reading of an
+  // attacker-controlled name on any platform.
+  const lastSegment = (raw ?? '').split(/[/\\]/).pop() ?? ''
+
+  const replaced = lastSegment.replace(ILLEGAL_FILENAME_CHARS, '_')
+  // Leading spaces are legal on Windows but make `  report.pdf` look like a different
+  // file from `report.pdf` in the reveal dialog, so they go too.
+  const leadingTrimmed = replaced.replace(/^[ ]+/, '')
+  // Trailing dots/spaces next, so `CON. ` is recognised as `CON` below.
+  const trimmed = leadingTrimmed.replace(/[. ]+$/, '')
+  const withoutLeadingDots = trimmed.replace(/^\.+/, '')
+
+  const cleaned = escapeReservedName(withoutLeadingDots)
+  if (cleaned.length === 0) return fallback
+
+  return truncateKeepingExtension(cleaned)
+}
+
+/**
+ * Appends `_` to a reserved device name's stem.
+ *
+ * Windows resolves `CON` and `CON.txt` to the same device, so the check is on the stem
+ * and the suffix goes on the stem: `CON.txt` → `CON_.txt`. A name that merely *starts*
+ * with `CON` (`CONTRACT.pdf`) is not reserved and is left alone.
+ */
+function escapeReservedName(name: string): string {
+  const dot = name.lastIndexOf('.')
+  const stem = dot > 0 ? name.slice(0, dot) : name
+  const extension = dot > 0 ? name.slice(dot) : ''
+  if (!RESERVED_DEVICE_NAMES.has(stem.toUpperCase())) return name
+  return `${stem}_${extension}`
+}
+
+/**
+ * Cuts the name to {@link MAX_ATTACHMENT_FILENAME_LENGTH} characters, extension first.
+ *
+ * The extension is kept whole when it fits in a quarter of the budget; otherwise it is
+ * dropped, because a 100-character "extension" is not one and keeping it would leave
+ * almost no name. Measured in code units, which is what NTFS counts.
+ */
+function truncateKeepingExtension(name: string): string {
+  if (name.length <= MAX_ATTACHMENT_FILENAME_LENGTH) return name
+
+  const dot = name.lastIndexOf('.')
+  const extension = dot > 0 ? name.slice(dot) : ''
+  const stem = dot > 0 ? name.slice(0, dot) : name
+  const usableExtension = extension.length <= MAX_ATTACHMENT_FILENAME_LENGTH / 4 ? extension : ''
+
+  const stemBudget = MAX_ATTACHMENT_FILENAME_LENGTH - usableExtension.length
+  const truncatedStem = stem.slice(0, stemBudget).replace(/[. ]+$/, '')
+
+  // A stem that cleaned away entirely would leave just the extension (`.pdf`), which
+  // is a hidden file with no name. Nothing is a better answer than that.
+  if (truncatedStem.length === 0) return usableExtension.replace(/^\./, '') || ''
+  return `${truncatedStem}${usableExtension}`
+}
+
+// ------------------------------------------------------------------- path building
+
+/** Everything one file's destination depends on. */
+export interface AttachmentPathInput {
+  /** The absolute `userData/attachments` directory. */
+  root: string
+  /** The local `received_emails.id` this attachment belongs to. */
+  emailId: string
+  /**
+   * The id that prefixes the filename (design doc §4.5's `<attachment-id>-<filename>`).
+   *
+   * The caller supplies the **provider's** attachment id, not the local row id: the two
+   * are both unique, but only the provider id is something a user comparing against
+   * Resend can search for, and a UUID prefix makes every filename unreadable. What this
+   * function needs from it is only "distinct per attachment", which both satisfy.
+   */
+  attachmentId: string
+  /** The sender's filename, as the API returned it. `null` is a real case. */
+  filename: string | null
+  /**
+   * Absolute paths already used in this mail's directory.
+   *
+   * Supplied by the caller because "is this free?" is a question about the archive, not
+   * about a string: the same name can be taken by a row from an earlier download. The
+   * builder takes it as data so it stays a pure function a test can drive.
+   */
+  takenPaths: readonly string[]
+}
+
+/**
+ * Throws unless `candidate` is strictly inside `root`.
+ *
+ * Deliberately a *containment* check rather than a "no `..`" check: `resolve` collapses
+ * every spelling (`..`, `.`, mixed separators, a drive-relative path) and the resulting
+ * prefix comparison is the property that matters. `<root>foo` must not pass as a child
+ * of `<root>`, so the comparison includes the separator — a plain `startsWith` accepts
+ * `C:\data\attachments-evil` as a child of `C:\data\attachments`.
+ */
+export function assertInsideRoot(root: string, candidate: string): void {
+  const resolvedRoot = resolve(root)
+  const resolvedCandidate = resolve(candidate)
+  const prefix = resolvedRoot.endsWith(sep) ? resolvedRoot : `${resolvedRoot}${sep}`
+
+  if (!resolvedCandidate.startsWith(prefix)) {
+    throw new AppErrorException(
+      'STORAGE_ERROR',
+      '附件路径超出附件根目录，已拒绝写入。',
+    )
+  }
+}
+
+/**
+ * The absolute path one attachment downloads to.
+ *
+ * The shape is the design doc's own (`userData/attachments/<email-id>/<attachment-id>-
+ * <filename>`) so a file can be traced back to its row by looking at it.
+ *
+ * Three defences, each independent:
+ *
+ *  1. The email id is checked against the root *before* the filename is joined, so a
+ *     bad id fails loudly instead of composing a plausible-looking path.
+ *  2. The filename is sanitised, never trusted.
+ *  3. The final path is checked against the root again, so a sanitiser hole cannot
+ *     become a write.
+ *
+ * Collisions are resolved with a ` (N)` suffix on the stem, matching what Windows'
+ * own copy dialog does, so the user sees a familiar name rather than an id.
+ */
+export function buildAttachmentPath(input: AttachmentPathInput): string {
+  const directory = join(input.root, input.emailId)
+  assertInsideRoot(input.root, directory)
+
+  // The fallback is the bare word, not `<id>-attachment`: the id is prefixed below, and
+  // `<id>-<id>-attachment` is a name no user would recognise.
+  const cleaned = sanitiseAttachmentFilename(input.filename, 'attachment')
+  const base = `${input.attachmentId}-${cleaned}`
+  const candidate = join(directory, base)
+  assertInsideRoot(input.root, candidate)
+
+  if (!input.takenPaths.includes(candidate)) return candidate
+
+  const dot = base.lastIndexOf('.')
+  const stem = dot > 0 ? base.slice(0, dot) : base
+  const extension = dot > 0 ? base.slice(dot) : ''
+
+  // Bounded so a bug in `takenPaths` (say, a directory that really is full) cannot spin
+  // forever. At 1000 the archive is pathological; reporting it beats hanging.
+  for (let suffix = 2; suffix <= 1_000; suffix += 1) {
+    const attempt = join(directory, `${stem} (${String(suffix)})${extension}`)
+    assertInsideRoot(input.root, attempt)
+    if (!input.takenPaths.includes(attempt)) return attempt
+  }
+
+  throw new AppErrorException('STORAGE_ERROR', '附件目录中无法找到可用的文件名。')
+}
+
+// ------------------------------------------------------------------- the service
+
+/**
+ * Resolution for one attachment's download: the provider, plus the bytes.
+ *
+ * The provider half is narrowed to `getInboundAttachment` because that is the only call a
+ * download makes. A wider dependency (the whole `ResendProvider`) would let this module
+ * start a sync or create a domain, which is not a boundary it should have.
+ */
+export type AttachmentUrlResolver = Pick<
+  {
+    getInboundAttachment(
+      emailId: string,
+      attachmentId: string,
+    ): Promise<{ downloadUrl: string; expiresAt?: string }>
+  },
+  'getInboundAttachment'
+>
+
+/** The `fetch` this module needs, declared structurally so no DOM lib is required. */
+export interface AttachmentHttpResponse {
+  ok: boolean
+  status: number
+  arrayBuffer(): Promise<ArrayBuffer>
+}
+
+export type AttachmentHttpFetch = (url: string) => Promise<AttachmentHttpResponse>
+
+/**
+ * The slice of `shell` `reveal` uses.
+ *
+ * Deliberately one method. `reveal`'s contract is "show the file in its folder, never
+ * execute it" (design doc §4.5), and the way that contract gets broken is a later
+ * "convenience" `openPath` call. Typing only `showItemInFolder` means such a call is a
+ * compile error rather than a review catch.
+ */
+export interface AttachmentShell {
+  showItemInFolder(path: string): void
+}
+
+export interface AttachmentServiceOptions {
+  /** Absolute `userData/attachments`. Created on demand. */
+  root: string
+  repository: AttachmentRepositoryLike
+  /** Resolved per download, so a replaced API key is honoured. */
+  provider: () => Promise<AttachmentUrlResolver>
+  fetch: AttachmentHttpFetch
+  shell: AttachmentShell
+  /**
+   * How many *additional* signed URLs to try after one is refused.
+   *
+   * V-008 §3 asks for exactly one re-sign ("重新调用接口换取新 URL 再重试"). One is the
+   * default; more would mean a slow way to report the same refusal.
+   */
+  refreshAttempts?: number
+  /** Bound for one HTTP request, so a hung CDN cannot hold the call open. */
+  timeoutMs?: number
+  logger?: { warn(fields: { operation: string; message?: string; details?: unknown }): void }
+}
+
+/**
+ * The repository methods this service needs.
+ *
+ * Declared structurally rather than importing `db/attachments.repo.ts`: `core` must not
+ * depend on a concrete repository, and a test can supply this shape directly. The
+ * concrete repository satisfies it.
+ */
+export interface AttachmentRepositoryLike {
+  findById(id: string): {
+    id: string
+    emailId: string
+    resendEmailId: string
+    resendAttachmentId: string
+    filename: string
+    localPath: string | null
+    downloadStatus: 'pending' | 'done' | 'failed' | 'skipped'
+  } | null
+  markDone(input: { id: string; localPath: string }): void
+  markFailed(input: { id: string; message: string }): boolean
+  pathsForEmail(emailId: string): string[]
+}
+
+export interface AttachmentService {
+  download(input: { attachmentId: string }): Promise<{ localPath: string }>
+  reveal(input: { attachmentId: string }): void
+}
+
+/** Default bound for one attachment request. Matches the inliner's own bound. */
+export const DEFAULT_ATTACHMENT_TIMEOUT_MS = 30_000
+
+function downloadFailure(status: number | null): AppErrorException {
+  if (status === null) {
+    return new AppErrorException('NETWORK_ERROR', '附件下载失败，请检查网络后重试。')
+  }
+  return new AppErrorException('ATTACHMENT_FAILED', `附件下载失败（HTTP ${String(status)}）。`)
+}
+
+/**
+ * Creates the `attachment.download` / `attachment.reveal` service (B-06).
+ *
+ * The whole point of the module is that a download is *safe to retry* and *cannot write
+ * outside its directory*, so the two are handled in the order that makes them true:
+ *
+ *  1. Resolve the row. An unknown id is `INVALID_ARGUMENT` and touches nothing.
+ *  2. **A `done` row with a file on disk short-circuits.** Clicking twice does not
+ *     re-download, and the previously recorded path wins over any new name — the row is
+ *     the truth about where the bytes are.
+ *  3. Build the destination, reading the filesystem as well as the archive for taken
+ *     names, because an orphan file is exactly the case a repository-only check misses.
+ *  4. Fetch with one re-sign on refusal. A transport failure is **not** re-signed: §8
+ *     buckets it as offline, and a new URL cannot fix a timeout.
+ *  5. Write, then mark `done`. The write goes to a temporary sibling first and is then
+ *     renamed, so a crash mid-write leaves no half file at the recorded path.
+ */
+export function createAttachmentService(
+  options: AttachmentServiceOptions,
+): AttachmentService {
+  const refreshAttempts = options.refreshAttempts ?? 1
+  const timeoutMs = options.timeoutMs ?? DEFAULT_ATTACHMENT_TIMEOUT_MS
+
+  function requireRow(attachmentId: string) {
+    const row = options.repository.findById(attachmentId)
+    if (row === null) {
+      throw new AppErrorException('INVALID_ARGUMENT', '找不到这个附件。')
+    }
+    return row
+  }
+
+  async function fetchBytes(
+    row: ReturnType<typeof requireRow>,
+  ): Promise<Uint8Array> {
+    const provider = await options.provider()
+    // Every call to `getInboundAttachment` signs a fresh URL (V-008 §1), so this is both
+    // the first URL and the refreshed one.
+    const urlFor = async (): Promise<string> =>
+      (await provider.getInboundAttachment(row.resendEmailId, row.resendAttachmentId))
+        .downloadUrl
+
+    let url = await urlFor()
+
+    for (let attempt = 0; ; attempt += 1) {
+      let response: AttachmentHttpResponse
+      try {
+        response = await withTimeout(options.fetch(url), timeoutMs)
+      } catch (error) {
+        // A transport failure or timeout. Reported as NETWORK_ERROR, never re-signed.
+        options.logger?.warn({
+          operation: 'attachment.download',
+          message: '传输失败',
+          details: { attachmentId: row.id, error },
+        })
+        throw error instanceof AppErrorException
+          ? error
+          : new AppErrorException('NETWORK_ERROR', '附件下载失败，请检查网络后重试。')
+      }
+
+      if (response.ok) return new Uint8Array(await response.arrayBuffer())
+
+      if (attempt >= refreshAttempts) throw downloadFailure(response.status)
+      // Refused: the signed URL is stale (V-008 §2 — the attachment itself is fine), so
+      // ask the provider for a new one. A plain re-request of the *same* URL would just
+      // be refused again.
+      url = await urlFor()
+    }
+  }
+
+  /**
+   * A path that is free both in the archive and on disk.
+   *
+   * Two sources because they disagree in exactly the interesting case: an orphan file has
+   * no row, and a row's `local_path` can point at a file that was deleted. Either way the
+   * answer is a suffixed name, never an overwrite.
+   */
+  function destinationFor(row: ReturnType<typeof requireRow>): string {
+    const taken = new Set(options.repository.pathsForEmail(row.emailId))
+
+    // The *provider's* attachment id prefixes the name, not the local row id. The design
+    // doc's `<attachment-id>-<filename>` reads as the attachment the mail carried, and a
+    // provider id is also what someone comparing against Resend would search for. The
+    // local id is a UUID and would make every filename unreadable.
+    const nameFor = (extra: readonly string[]): string =>
+      buildAttachmentPath({
+        root: options.root,
+        emailId: row.emailId,
+        attachmentId: row.resendAttachmentId,
+        filename: row.filename.length === 0 ? null : row.filename,
+        takenPaths: [...taken, ...extra],
+      })
+
+    const built = nameFor([])
+    if (!existsSync(built)) return built
+
+    // The builder only knows what the repository claimed. An orphan still occupies the
+    // name, so tell the builder it is taken and let its suffix loop resolve it.
+    return nameFor([built])
+  }
+
+  return {
+    async download(input) {
+      const row = requireRow(input.attachmentId)
+
+      // A recorded, still-present file is the answer. The row already says where it is,
+      // and re-downloading would either duplicate the bytes or move the file out from
+      // under a path some other part of the UI may be showing.
+      if (
+        row.downloadStatus === 'done' &&
+        row.localPath !== null &&
+        existsSync(row.localPath)
+      ) {
+        return { localPath: row.localPath }
+      }
+
+      const bytes = await fetchBytes(row).catch((error: unknown) => {
+        // A fetch failure is a *recorded* failure, not just a thrown one: the ticket
+        // requires a retry entry, and the row is what the UI reads. Recording it here
+        // (rather than inside `fetchBytes`) keeps the "what state does a thrown download
+        // leave" question in one place.
+        options.repository.markFailed({
+          id: row.id,
+          message: error instanceof Error ? error.message : '附件下载失败。',
+        })
+        throw error
+      })
+      const target = destinationFor(row)
+
+      // Write beside the target, then rename. A crash mid-write leaves the temporary
+      // file rather than a truncated file at the path the row records — and `done` is
+      // only written after the rename, so a `.part` on disk is always recoverable garbage
+      // rather than a row pointing at half a file.
+      const temporary = `${target}.${String(process.pid)}.part`
+      try {
+        mkdirSync(dirname(target), { recursive: true })
+        writeFileSync(temporary, bytes)
+        renameSync(temporary, target)
+      } catch (error) {
+        // Remove the partial file, or every failed write leaves a `.part` behind and the
+        // attachment directory silently doubles in size over time. Best-effort: the real
+        // failure is already being reported.
+        try {
+          rmSync(temporary, { force: true })
+        } catch {
+          // Nothing better to do than report the original error.
+        }
+        options.repository.markFailed({
+          id: row.id,
+          message: '附件写入磁盘失败。',
+        })
+        throw new AppErrorException(
+          'STORAGE_ERROR',
+          `附件写入磁盘失败：${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+
+      options.repository.markDone({ id: row.id, localPath: target })
+      return { localPath: target }
+    },
+
+    reveal(input) {
+      const row = requireRow(input.attachmentId)
+
+      if (row.downloadStatus !== 'done' || row.localPath === null) {
+        throw new AppErrorException('ATTACHMENT_FAILED', '这个附件还没有下载到本机。')
+      }
+      if (!existsSync(row.localPath)) {
+        // The row points at a file that is gone. `showItemInFolder` would open a folder
+        // and select nothing, which reads as "the app lost my file".
+        throw new AppErrorException(
+          'ATTACHMENT_FAILED',
+          '附件文件已不在原来的位置，请重新下载。',
+        )
+      }
+
+      // The only shell call in the whole module, and the only one the injected type
+      // allows. Nothing here opens, executes or unpacks the file (design doc §4.5).
+      options.shell.showItemInFolder(row.localPath)
+    },
+  }
+}
+
+/**
+ * Awaits `promise`, throwing `NETWORK_ERROR` once `timeoutMs` elapses.
+ *
+ * `fetch` has no cross-runtime timeout here, and a hung CDN would otherwise leave the
+ * renderer's "downloading" state on screen forever.
+ */
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new AppErrorException('NETWORK_ERROR', '附件下载超时。'))
+        }, timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
