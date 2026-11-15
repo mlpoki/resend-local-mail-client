@@ -20,5 +20,5 @@
 
 ## 注意
 
-本仓库目前不是 git 仓库，也没有远程。若之后推送到 GitHub / GitLab 并希望改用远程 issue，
-重新运行 `/setup-matt-pocock-skills` 切换即可。
+本仓库已推送到 GitHub（`github.com/mlpoki/resend-local-mail-client`），但 issue 与 PRD 仍按上面的本地 markdown 约定管理，没有改用远程 issue。
+若之后希望改用远程 issue，重新运行 `/setup-matt-pocock-skills` 切换即可。
