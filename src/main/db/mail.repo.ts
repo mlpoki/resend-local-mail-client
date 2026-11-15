@@ -298,6 +298,16 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
    *     refuses to overwrite `done`, which is B-06's.
    *  3. **`skips` is the complete answer for the mail**, not a delta — that is what lets
    *     an image this pass *did* inline have its old marker withdrawn.
+   *
+   * **Reachability of the withdrawal.** The current sync runner calls
+   * `applyInlineImages` once per newly-archived mail, and a `complete` row is never
+   * re-fetched (ADR-0003: `knownIds()` reports it, even on a full scan), so in
+   * production a marker only ever moves `pending` → `skipped`. The withdrawal exists
+   * because it is what keeps this method *correct for any caller*: passing an empty
+   * `skips` means "nothing is missing", and honouring that is the difference between a
+   * row that describes the stored body and one that contradicts it. It is deliberately
+   * not deleted as dead code — deleting it would make the method's stated contract a
+   * lie. Retrying a skipped image is a separate decision that needs a re-fetch path.
    */
   function writeInlineSkips(
     emailId: string,

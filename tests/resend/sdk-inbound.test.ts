@@ -1,3 +1,5 @@
+import { createServer, type IncomingMessage } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { afterAll, describe, expect, it } from 'vitest'
 import { createSdkProvider } from '../../src/main/resend/sdk-provider'
 import { runInboundContract } from './inbound-contract.helper'
@@ -28,6 +30,57 @@ async function stub(options: Parameters<typeof startStub>[0]): Promise<StubServe
 afterAll(async () => {
   await Promise.all(servers.map((server) => server.close()))
 })
+
+/**
+ * Runs `drive` against a proxy that forwards to `baseUrl` and records the last
+ * request's query string.
+ *
+ * A proxy rather than a stub feature because the point is to observe **what the SDK
+ * client actually puts on the wire** — request building is part of the adapter's
+ * contract, and the stub's handler cannot answer "did the adapter send this parameter".
+ * The proxy answers by delegating, so the response shape is unchanged.
+ */
+async function recordQuery(
+  baseUrl: string,
+  drive: (proxyBaseUrl: string) => Promise<void>,
+): Promise<URLSearchParams> {
+  let lastQuery = new URLSearchParams()
+
+  const proxy = createServer(async (request, response) => {
+    const incoming = new URL(request.url ?? '/', 'http://placeholder')
+    lastQuery = incoming.searchParams
+
+    // Delegate the whole request (method, body, path, query) to the real stub.
+    const method = request.method ?? 'GET'
+    const forwarded = await fetch(`${baseUrl}${request.url ?? '/'}`, {
+      method,
+      ...(method === 'GET' || method === 'HEAD'
+        ? {}
+        : {
+            body: await readAll(request),
+            headers: { 'content-type': request.headers['content-type'] ?? 'application/json' },
+          }),
+    })
+    const body = Buffer.from(await forwarded.arrayBuffer())
+    response.writeHead(forwarded.status, { 'content-type': forwarded.headers.get('content-type') ?? 'application/json' })
+    response.end(body)
+  })
+
+  await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', () => resolve()))
+  const { port } = proxy.address() as AddressInfo
+  try {
+    await drive(`http://127.0.0.1:${String(port)}`)
+    return lastQuery
+  } finally {
+    await new Promise<void>((resolve) => proxy.close(() => resolve()))
+  }
+}
+
+async function readAll(request: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  for await (const chunk of request) chunks.push(Buffer.from(chunk as Buffer))
+  return Buffer.concat(chunks)
+}
 
 /** Three mails, newest first, with V-001's field presence. */
 const THREE_MAILS: StubInbound[] = [
@@ -150,6 +203,31 @@ describe('sdk · receiving request shapes', () => {
 
     expect(detail.resendEmailId).toBe('re-mail-3')
     expect(detail.text).toBe('newest body')
+  })
+
+  it('puts html_format=cid on the wire, not just in the argument', async () => {
+    // The stub ignores the parameter, so without observing the request the whole B-05
+    // path could be silently asking for the API's default (`data_uri`) — under which
+    // there is no `cid:` reference to inline and the 5 MB ceiling never applies.
+    // That is a failure mode no unit test of the inliner can see, so it is pinned here
+    // at the transport: what actually goes out on the query string.
+    const query = await recordQuery(threeStub.baseUrl, async (baseUrl) => {
+      const provider = createSdkProvider({ apiKey: 're_TEST', baseUrl })
+      await provider.getInbound('re-mail-3', { htmlFormat: 'cid' })
+    })
+
+    expect(query.get('html_format')).toBe('cid')
+  })
+
+  it('omits html_format when the caller does not ask for one', async () => {
+    // The default must stay the API's default: sending a format the caller did not
+    // request would change the stored body for every pre-existing caller.
+    const query = await recordQuery(threeStub.baseUrl, async (baseUrl) => {
+      const provider = createSdkProvider({ apiKey: 're_TEST', baseUrl })
+      await provider.getInbound('re-mail-3')
+    })
+
+    expect(query.has('html_format')).toBe(false)
   })
 
   it('keeps an absent body distinct from an empty one', async () => {

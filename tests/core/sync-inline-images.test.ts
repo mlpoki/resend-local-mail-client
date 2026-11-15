@@ -293,8 +293,76 @@ describe('sync · a skip is recorded, not hidden', () => {
     ])
   })
 
-  it('does not rewrite a remote image and never fetches it', async () => {
-    const { database, asked, run } = harness({
+  it('does not retry a skipped image, because a complete mail is never re-fetched', async () => {
+    // The measured consequence of ADR-0003 meeting B-05: `knownIds()` reports every
+    // `complete` row, and even a `full` scan only *looks* at known items without
+    // re-fetching their detail. So once a mail is archived its `cid:` images are never
+    // attempted again, and a skip is final for that mail.
+    //
+    // That is spec-compliant — B-05 requires "skip and mark", and a failed download
+    // leaves the original `cid:` reference — but it is a user-facing limitation worth
+    // pinning so nobody assumes a retry exists. Making it retryable is a separate
+    // decision (it needs a re-fetch path and a per-attachment retry budget), not
+    // something this step should invent.
+    const database = freshDatabase('mail-inline-')
+    let counter = 0
+    const repository = createMailRepository({
+      database,
+      now: NOW,
+      newId: () => {
+        counter += 1
+        return `local-${String(counter)}`
+      },
+    })
+    const syncState = createSyncStateRepository({ database, now: NOW })
+    const inbound = [
+      mail({
+        html: '<p>body</p><img src="cid:logo@example.test">',
+        attachments: [inlineAttachment()],
+      }),
+    ]
+
+    let wantedToSucceed = false
+    let fetchAttempts = 0
+    const runRound = (full: boolean) => {
+      const runner = createSyncRunner({
+        provider: createFakeProvider({ inbound }),
+        repository,
+        syncState,
+        pageSize: 50,
+        retry: async () => {},
+        inlineImages: {
+          async fetch() {
+            fetchAttempts += 1
+            if (!wantedToSucceed) throw new Error('CDN said no')
+            return PNG_BYTES
+          },
+        },
+      })
+      return runner.run({ full })
+    }
+
+    await runRound(true)
+    expect(attachmentRows(database)[0]).toMatchObject({
+      download_status: 'skipped',
+      error_message: 'failed',
+    })
+
+    // The CDN is healthy now, but round 2 never asks: the mail is already archived.
+    wantedToSucceed = true
+    await runRound(true)
+
+    expect(fetchAttempts).toBe(1)
+    expect(attachmentRows(database)[0]).toMatchObject({
+      download_status: 'skipped',
+      error_message: 'failed',
+    })
+    expect(String(emailRow(database)?.['html_body'])).toBe(
+      '<p>body</p><img src="cid:logo@example.test">',
+    )
+  })
+
+  it('does not rewrite a remote image and never fetches it', async () => {    const { database, asked, run } = harness({
       inbound: [
         mail({
           html: '<img src="https://tracker.example.test/p.gif"><img src="cid:logo@example.test">',

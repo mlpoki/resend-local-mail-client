@@ -23,6 +23,8 @@
     "spike:v004": "tsx spikes/v004-routing.ts",
     "spike:v007": "tsx spikes/v007-idempotency.ts",
     "spike:v008": "tsx spikes/v008-retention.ts",
+    "spike:v009": "tsx spikes/v009-inline-images.ts",
+    "spike:v010": "tsx spikes/v010-cid-matching.ts",
     "smoke": "tsx scripts/smoke.ts",
     "e2e:credentials": "node scripts/e2e-credentials.mjs",
     "e2e:credentials:edge": "node scripts/e2e-credentials-edge.mjs",

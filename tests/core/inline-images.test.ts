@@ -1,3 +1,5 @@
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AppErrorException } from '../../src/shared/errors'
 import {
@@ -127,13 +129,35 @@ describe('inline images · replacing a cid: reference', () => {
     expect(result.inlined).toHaveLength(2)
   })
 
-  it('matches a cid reference regardless of the brackets a sender wrote', async () => {
-    // Senders write `<id>` in the header and `cid:id` in the body; some write the
-    // brackets into both. Both have to resolve to the same attachment.
+  it('matches a content id that arrives wrapped in angle brackets', async () => {
+    // Measured 2026-11-15 against the live API (`spikes/v010-cid-matching.ts`): the
+    // detail returns `content_id: "<id>"` **with** brackets while the body writes
+    // `cid:<id>` **without** them. So this is not hypothetical sender variance — it is
+    // the shape the real API sends, and without the normalisation every real inline
+    // image fails to match and inlining is silently inert.
     const fetcher = recordingFetch()
 
     const result = await inlineCidImages(
-      { html: '<img src="cid:logo@example.test">', attachments: [INLINE({ contentId: '<logo@example.test>' })] },
+      {
+        html: '<img src="cid:logo@example.test">',
+        attachments: [INLINE({ contentId: '<logo@example.test>' })],
+      },
+      fetcher,
+    )
+
+    expect(result.html).toBe(`<img src="${PNG_DATA_URI}">`)
+    expect(result.skipped).toEqual([])
+  })
+
+  it('matches when both sides carry the brackets', async () => {
+    // The mirror case, so the normalisation cannot be accidentally one-sided.
+    const fetcher = recordingFetch()
+
+    const result = await inlineCidImages(
+      {
+        html: '<img src="cid:<logo@example.test>">',
+        attachments: [INLINE({ contentId: '<logo@example.test>' })],
+      },
       fetcher,
     )
 
@@ -249,6 +273,30 @@ describe('inline images · the 5 MB ceiling', () => {
 
     expect(result.skipped).toEqual([])
     expect(result.html?.startsWith('<img src="data:image/png;base64,')).toBe(true)
+  })
+
+  it('encodes a payload larger than one chunk without corrupting it', async () => {
+    // `toBase64` converts in 0x8000-byte chunks because `String.fromCharCode(...bytes)`
+    // overflows the argument limit on a large image. A 5 MB image therefore crosses that
+    // boundary ~160 times, and a bug in the chunk arithmetic (an off-by-one, a dropped
+    // tail) would still produce valid-looking base64 — so the assertion is that the
+    // decoded payload is byte-identical, not that the prefix looks right.
+    const size = 70_000 // > 2 chunks at 0x8000, small enough to stay fast
+    const body = new Uint8Array(size)
+    for (let index = 0; index < size; index += 1) body[index] = index % 256
+    const fetcher = recordingFetch({ body })
+
+    const result = await inlineCidImages(
+      { html: '<img src="cid:chunky@example.test">', attachments: [INLINE({ contentId: 'chunky@example.test' })] },
+      fetcher,
+    )
+
+    const match = /base64,([A-Za-z0-9+/=]+)"/.exec(result.html ?? '')
+    expect(match).not.toBeNull()
+    const decoded = Buffer.from(match?.[1] ?? '', 'base64')
+    expect(decoded.length).toBe(size)
+    // Byte-for-byte, so a dropped or duplicated chunk cannot pass.
+    expect(Buffer.compare(decoded, Buffer.from(body))).toBe(0)
   })
 })
 
@@ -508,6 +556,106 @@ describe('inline images · the HTTP fetcher', () => {
 
     await expect(inliner.fetch(INLINE(), { resendEmailId: 're-1' })).rejects.toMatchObject({
       code: 'NETWORK_ERROR',
+    })
+  })
+})
+
+// ------------------------------------------------ the adapter `index.ts` actually wires
+//
+// Everything above injects a `fetch`-shaped stub. That leaves one seam untested: the
+// exact adapter `index.ts` builds — a real `fetch` against a real HTTP server, with the
+// response object reshaped by hand. The reshaping is the risk (a renamed field, a
+// missing `arrayBuffer`), and only a live socket can catch it.
+describe('inline images · the production fetch adapter', () => {
+  const servers: Server[] = []
+  afterEach(async () => {
+    await Promise.all(
+      servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+    )
+  })
+
+  /**
+   * Starts a server that serves the given routes and returns its base URL.
+   *
+   * `routes` maps a path to a status and body, so a 403/200 transition can be expressed
+   * the same way the CDN would.
+   */
+  async function serve(
+    routes: Record<string, { status: number; body: Buffer }>,
+  ): Promise<{ baseUrl: string; requested: string[] }> {
+    const requested: string[] = []
+    const server = createServer((request, response) => {
+      const path = (request.url ?? '/').split('?')[0] ?? '/'
+      requested.push(path)
+      const route = routes[path]
+      if (route === undefined) {
+        response.writeHead(404)
+        response.end()
+        return
+      }
+      response.writeHead(route.status, { 'content-type': 'image/png' })
+      response.end(route.body)
+    })
+    servers.push(server)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const { port } = server.address() as AddressInfo
+    return { baseUrl: `http://127.0.0.1:${String(port)}`, requested }
+  }
+
+  /** The adapter as `index.ts` wires it: global `fetch`, reshaped by hand. */
+  function productionAdapter(resolveUrl: (emailId: string, attachmentId: string) => Promise<{ downloadUrl: string }>) {
+    return createInlineImageInliner({
+      resolveUrl,
+      fetch: async (url) => {
+        const response = await globalThis.fetch(url)
+        return {
+          ok: response.ok,
+          status: response.status,
+          arrayBuffer: async () => response.arrayBuffer(),
+        }
+      },
+    })
+  }
+
+  it('downloads real bytes over a real socket', async () => {
+    const { baseUrl, requested } = await serve({
+      '/logo.png': { status: 200, body: Buffer.from(PNG_BYTES) },
+    })
+    const inliner = productionAdapter(async () => ({ downloadUrl: `${baseUrl}/logo.png` }))
+
+    const bytes = await inliner.fetch(INLINE(), { resendEmailId: 're-1' })
+
+    expect([...bytes]).toEqual([...PNG_BYTES])
+    expect(requested).toEqual(['/logo.png'])
+  })
+
+  it('re-resolves the URL when the CDN answers 403', async () => {
+    // The reshaped adapter must still surface `ok: false` correctly; a bug there would
+    // report an expired URL as a zero-byte image rather than retrying once.
+    const { baseUrl, requested } = await serve({
+      '/stale.png': { status: 403, body: Buffer.from('denied') },
+      '/fresh.png': { status: 200, body: Buffer.from(PNG_BYTES) },
+    })
+    let calls = 0
+    const inliner = productionAdapter(async () => {
+      calls += 1
+      return { downloadUrl: `${baseUrl}/${calls === 1 ? 'stale' : 'fresh'}.png` }
+    })
+
+    const bytes = await inliner.fetch(INLINE(), { resendEmailId: 're-1' })
+
+    expect([...bytes]).toEqual([...PNG_BYTES])
+    expect(requested).toEqual(['/stale.png', '/fresh.png'])
+  })
+
+  it('reports ATTACHMENT_FAILED when the real server keeps refusing', async () => {
+    const { baseUrl } = await serve({
+      '/gone.png': { status: 410, body: Buffer.from('gone') },
+    })
+    const inliner = productionAdapter(async () => ({ downloadUrl: `${baseUrl}/gone.png` }))
+
+    await expect(inliner.fetch(INLINE(), { resendEmailId: 're-1' })).rejects.toMatchObject({
+      code: 'ATTACHMENT_FAILED',
     })
   })
 })
