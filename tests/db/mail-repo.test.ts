@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { cleanupDatabases, freshDatabase } from '../db/temporary-database'
 import { createMailRepository } from '../../src/main/db/mail.repo'
 import type { MailDatabase } from '../../src/main/db'
+import type { InlineSkip } from '../../src/main/core/sync/inline-images'
 import type { InboundDetail, InboundSummary } from '../../src/main/resend/provider'
 
 /**
@@ -334,6 +335,187 @@ describe('mail repository · attachment metadata', () => {
   })
 })
 
+describe('mail repository · inline image markers', () => {
+  const INLINE_ATTACHMENT = {
+    id: 'ra-inline',
+    filename: 'logo.png',
+    size: 68,
+    contentType: 'image/png',
+    contentId: 'logo@example.test',
+    disposition: 'inline' as const,
+  }
+  const FILE_ATTACHMENT = {
+    id: 'ra-file',
+    filename: 'notes.txt',
+    size: 28,
+    contentType: 'text/plain',
+    contentId: null,
+    disposition: 'attachment' as const,
+  }
+
+  function attachmentRow(database: MailDatabase, id = 'ra-inline') {
+    return database
+      .prepare('SELECT download_status, error_message FROM attachments WHERE resend_attachment_id = ?')
+      .get(id) as Record<string, unknown> | undefined
+  }
+
+  /** The post-archive step, with everything but the skip list defaulted. */
+  function applySkips(
+    repo: ReturnType<typeof repository>,
+    skipped: readonly InlineSkip[],
+    attachments: readonly (typeof INLINE_ATTACHMENT | typeof FILE_ATTACHMENT)[] = [INLINE_ATTACHMENT],
+  ) {
+    repo.applyInlineImages({
+      resendEmailId: 're-1',
+      html: '<img src="cid:logo@example.test">',
+      attachments,
+      skipped,
+    })
+  }
+
+  it('records why an image was not inlined', () => {
+    // B-05's "跳过并留标记": the skip is a fact the UI has to explain, so it is stored
+    // on the attachment row rather than inferred from the body.
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+    repo.saveInbound(detail({ attachments: [INLINE_ATTACHMENT] }))
+
+    applySkips(repo, [{ contentId: 'logo@example.test', attachmentId: 'ra-inline', reason: 'too-large' }])
+
+    expect(attachmentRow(database)).toMatchObject({
+      download_status: 'skipped',
+      error_message: 'too-large',
+    })
+  })
+
+  it('replaces the stored body with the inlined HTML', () => {
+    // §6.2 rule 3 puts the image download after the archive write, so the inlined body
+    // arrives as a second write. Without this the feature would compute a data URI and
+    // throw it away.
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+    repo.saveInbound(detail({ attachments: [INLINE_ATTACHMENT] }))
+
+    repo.applyInlineImages({
+      resendEmailId: 're-1',
+      html: '<img src="data:image/png;base64,iVBORw==">',
+      attachments: [INLINE_ATTACHMENT],
+      skipped: [],
+    })
+
+    expect(String(rawEmail(database, 're-1')?.['html_body'])).toBe(
+      '<img src="data:image/png;base64,iVBORw==">',
+    )
+  })
+
+  it('does not touch a row that is not complete', () => {
+    // A `failed` placeholder has no body to improve; writing one would make it look
+    // archived while still missing its recipients and attachments.
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+    repo.saveFailedInbound(summary({ resendEmailId: 're-1' }))
+
+    repo.applyInlineImages({
+      resendEmailId: 're-1',
+      html: '<p>invented</p>',
+      attachments: [INLINE_ATTACHMENT],
+      skipped: [],
+    })
+
+    expect(rawEmail(database, 're-1')?.['html_body']).toBeNull()
+    expect(rawEmail(database, 're-1')?.['sync_status']).toBe('failed')
+  })
+
+  it('does not reset a download the user already completed', () => {
+    // `skipped` would make a file the user has on disk look unavailable. The same
+    // reason the attachment insert is DO NOTHING rather than an upsert.
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+    repo.saveInbound(detail({ attachments: [INLINE_ATTACHMENT] }))
+    database
+      .prepare(
+        "UPDATE attachments SET download_status = 'done', local_path = 'attachments/local-1/logo.png' WHERE resend_attachment_id = 'ra-inline'",
+      )
+      .run()
+
+    applySkips(repo, [{ contentId: 'logo@example.test', attachmentId: 'ra-inline', reason: 'failed' }])
+
+    expect(attachmentRow(database)?.['download_status']).toBe('done')
+  })
+
+  it('leaves the row pending when nothing was skipped', () => {
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+    repo.saveInbound(detail({ attachments: [INLINE_ATTACHMENT] }))
+
+    applySkips(repo, [])
+
+    expect(attachmentRow(database)).toMatchObject({
+      download_status: 'pending',
+      error_message: null,
+    })
+  })
+
+  it('does not touch the download state of a non-inline attachment', () => {
+    // `skipped` on an ordinary file attachment belongs to B-06's state machine, not to
+    // B-05. Clearing it because this pass happened not to inline a `cid:` image would
+    // resurrect a file that was deliberately declined.
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+    repo.saveInbound(detail({ attachments: [FILE_ATTACHMENT, INLINE_ATTACHMENT] }))
+    database
+      .prepare(
+        "UPDATE attachments SET download_status = 'skipped', error_message = 'user-declined' WHERE resend_attachment_id = 'ra-file'",
+      )
+      .run()
+
+    applySkips(repo, [{ contentId: 'logo@example.test', attachmentId: 'ra-inline', reason: 'too-large' }], [
+      FILE_ATTACHMENT,
+      INLINE_ATTACHMENT,
+    ])
+
+    expect(attachmentRow(database, 'ra-file')).toMatchObject({
+      download_status: 'skipped',
+      error_message: 'user-declined',
+    })
+  })
+
+  it('updates the reason when the same image is skipped differently next time', () => {
+    // The reason is what the UI shows. If an image was `failed` once and is `too-large`
+    // now (the detail re-reported a bigger size), a `WHERE download_status = 'pending'`
+    // guard would leave the old, wrong reason in place forever.
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+    repo.saveInbound(detail({ attachments: [INLINE_ATTACHMENT] }))
+
+    applySkips(repo, [{ contentId: 'logo@example.test', attachmentId: 'ra-inline', reason: 'failed' }])
+    applySkips(repo, [{ contentId: 'logo@example.test', attachmentId: 'ra-inline', reason: 'too-large' }])
+
+    expect(attachmentRow(database)).toMatchObject({
+      download_status: 'skipped',
+      error_message: 'too-large',
+    })
+  })
+
+  it('clears the marker when a later pass manages to inline the image', () => {
+    // A skip is a statement about the archived body. If the next scan gets the bytes,
+    // the body gains the image — leaving `skipped` behind would make the row contradict
+    // the mail, and the UI would report a missing picture that is there.
+    const database = freshDatabase('mail-repo-')
+    const repo = repository(database)
+    repo.saveInbound(detail({ attachments: [INLINE_ATTACHMENT] }))
+
+    applySkips(repo, [{ contentId: 'logo@example.test', attachmentId: 'ra-inline', reason: 'failed' }])
+    expect(attachmentRow(database)?.['download_status']).toBe('skipped')
+
+    // An empty skip list is an explicit statement: the pass ran and nothing was skipped.
+    applySkips(repo, [])
+    expect(attachmentRow(database)).toMatchObject({
+      download_status: 'pending',
+      error_message: null,
+    })
+  })
+})
 describe('mail repository · transactional writes', () => {
   it('leaves no partial row when the recipient insert fails', () => {
     // §6.1: "事务写入（邮件 + 收件人 + 附件元数据）". A constraint violation in the

@@ -1,7 +1,8 @@
 import { AppErrorException } from '../../../shared/errors'
 import type { MailRepository } from '../../db/mail.repo'
 import type { SyncStateRepository } from '../../db/sync-state.repo'
-import type { InboundProvider } from '../../resend/provider'
+import type { InboundDetail, InboundProvider } from '../../resend/provider'
+import { inlineCidImages, type InlineImageFetch } from './inline-images'
 import { oldestNewId, planAfterPage, type WatermarkScanState } from './watermark'
 
 /**
@@ -44,6 +45,19 @@ export interface SyncRunnerOptions {
   pageSize?: number
   /** How to wait between page attempts. Defaults to the documented 1s/4s/16s. */
   retry?: RetrySchedule
+  /**
+   * Downloads `cid:` images so the archived body is self-contained (B-05).
+   *
+   * Optional on purpose: without it the mail still archives with its `cid:`
+   * references intact, which keeps B-02's contract independent of B-05. With it, each
+   * inline image is fetched **after** the mail is archived and the resolved body is
+   * written back (`docs/v1-scope.md` §6.2 rule 3).
+   *
+   * Injected rather than built here because resolving a signed URL is the provider's
+   * job (`getInboundAttachment`), and this module deliberately knows nothing about
+   * `download_url` (V-001 §4).
+   */
+  inlineImages?: InlineImageFetch | undefined
   logger?: SyncLogger | undefined
 }
 
@@ -156,6 +170,70 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
   const { provider, repository, syncState, logger } = options
   const pageSize = options.pageSize ?? 50
   const retry = options.retry ?? sleepRetry
+  const inlineImages = options.inlineImages
+
+  /**
+   * Resolves a mail's `cid:` images and stores the inlined body (B-05).
+   *
+   * Called **after** the mail is archived, because `docs/v1-scope.md` §6.2 rule 3 says
+   * the image download happens after the ingest transaction. The order is load-bearing:
+   * a slow or hung image must not delay the row, and a mail is already readable — the
+   * `cid:` references render as placeholders (B-10) — while its images resolve.
+   *
+   * Every failure mode is swallowed deliberately. The mail is already archived; an
+   * image that cannot be fetched is recorded as a skip, and a bug in the inliner leaves
+   * the original body alone. None of that is worth failing the row over.
+   */
+  async function resolveInlineImages(detail: InboundDetail): Promise<void> {
+    if (inlineImages === undefined || detail.html === null) return
+
+    try {
+      const inlined = await inlineCidImages(
+        {
+          html: detail.html,
+          attachments: detail.attachments,
+          resendEmailId: detail.resendEmailId,
+        },
+        inlineImages,
+      )
+      for (const skip of inlined.skipped) {
+        logger?.warn({
+          operation: 'sync.inline.skipped',
+          message: `Inline image ${skip.attachmentId} not inlined (${skip.reason})`,
+          details: { resendEmailId: detail.resendEmailId, contentId: skip.contentId },
+        })
+      }
+      repository.applyInlineImages({
+        resendEmailId: detail.resendEmailId,
+        html: inlined.html,
+        attachments: detail.attachments,
+        // Passed through as-is: `InlineSkip` is the archive's own shape, so there is no
+        // second type to translate into (and therefore nothing to drift).
+        skipped: inlined.skipped,
+      })
+    } catch (error) {
+      // `inlineCidImages` is documented not to throw for per-image problems, so
+      // reaching this is a bug in it — or a write failure on the update. Either way the
+      // mail survives with its original body, which is the right trade.
+      logger?.warn({
+        operation: 'sync.inline.failed',
+        message: 'Inline image pass failed; keeping the original body',
+        details: toErrorSummary(error),
+      })
+    }
+  }
+
+  /**
+   * Fetches one mail's detail.
+   *
+   * **`html_format: 'cid'` is always requested.** The API's default is `data_uri`
+   * (V-001 §4), under which every inline image is base64 already: B-05 would have
+   * nothing to inline, and a single large image would balloon the body with no ceiling
+   * ever applied to it. Asking for `cid` is what makes the 5 MB rule enforceable.
+   */
+  async function fetchDetail(resendEmailId: string): Promise<InboundDetail> {
+    return provider.getInbound(resendEmailId, { htmlFormat: 'cid' })
+  }
 
   /**
    * Requests one page, retrying the failures that can pass.
@@ -225,9 +303,12 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
             if (!newIdSet.has(item.resendEmailId)) continue
 
             try {
-              const detail = await provider.getInbound(item.resendEmailId)
+              const detail = await fetchDetail(item.resendEmailId)
               const saved = repository.saveInbound(detail)
               if (saved.inserted) inserted += 1
+              // B-05 runs after the archive write (§6.2 rule 3). It never throws, so a
+              // broken image cannot turn this mail into a failed row.
+              await resolveInlineImages(detail)
             } catch (error) {
               // Rule 1: isolate the mail, keep the round. Recording the summary is
               // what makes the row visible as "内容未同步" with a retry (§8).

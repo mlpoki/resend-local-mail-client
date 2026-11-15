@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { createAuditWriter } from './core/audit'
 import { createDomainService } from './core/domains'
 import { createSyncService, type SyncService } from './core/sync/service'
+import { createInlineImageInliner, type InlineImageFetch } from './core/sync/inline-images'
 import { planStartupSync } from './core/sync/startup'
 import { createCredentialStore, createSafeStorageProtector, type CredentialStore } from './credentials'
 import { createDomainRepository } from './db/domains.repo'
@@ -167,6 +168,9 @@ function buildServices(archive: MailDatabase): AppServices {
       if (domains.length === 0) return null
       return domains.some((domain) => domain.canReceive)
     },
+    // B-05: archived bodies carry their inline images as `data:` URIs. Created once —
+    // it resolves the provider per image, so a replaced key is still honoured.
+    inlineImages: inlineImagesForStore(store),
     logger: logger.child('sync'),
   })
 
@@ -226,6 +230,39 @@ async function providerFromStore(store: CredentialStore) {
     )
   }
   return createSdkProvider({ apiKey })
+}
+
+/**
+ * The B-05 inliner, bound to the key that is current *now*.
+ *
+ * Two things are deliberate:
+ *
+ *  1. **The provider is resolved per image, not per sync.** The key can be replaced
+ *     while the app runs, and a cached client would keep using the old one — the same
+ *     rule `providerFromStore` exists for.
+ *  2. **The signed URL comes from the attachment endpoint.** V-001 §4 measured that
+ *     the detail's embedded refs carry no `download_url` at all, so `resolveUrl` has
+ *     to call `getInboundAttachment`; `fetch` then downloads the bytes it names.
+ *
+ * A failure resolving or downloading is per-image: `inlineCidImages` records a skip
+ * and the mail still archives, so nothing here needs to swallow errors itself.
+ */
+function inlineImagesForStore(store: CredentialStore): InlineImageFetch {
+  return createInlineImageInliner({
+    resolveUrl: async (resendEmailId, attachmentId) => {
+      const provider = await providerFromStore(store)
+      const attachment = await provider.getInboundAttachment(resendEmailId, attachmentId)
+      return { downloadUrl: attachment.downloadUrl }
+    },
+    fetch: async (url) => {
+      const response = await fetch(url)
+      return {
+        ok: response.ok,
+        status: response.status,
+        arrayBuffer: async () => response.arrayBuffer(),
+      }
+    },
+  })
 }
 
 /**

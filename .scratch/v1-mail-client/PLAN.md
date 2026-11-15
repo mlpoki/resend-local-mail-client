@@ -12,7 +12,7 @@
 | 04 | 凭据与首次启动 | 02、03 | ready-for-agent |
 | 05 | Provider、域名、域名页与 smoke | 01、03、04 | done |
 | 06 | 同步入库、正文、调度与补偿 | 01、03、04、05 | done |
-| 07 | 会话归并与内嵌图片 | 06、01 | ready-for-agent |
+| 07 | 会话归并与内嵌图片 | 06、01 | done |
 | 08 | 附件按需下载 | 06、01 | ready-for-agent |
 | 09 | 列表、搜索、地址筛选与标记 | 06、03 | ready-for-agent |
 | 10 | 详情页与沙箱正文 | 06、07、08 | ready-for-agent |

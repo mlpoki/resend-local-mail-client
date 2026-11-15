@@ -11,6 +11,7 @@ import {
   type SyncRunOutcome,
   type SyncRunner,
 } from './runner'
+import type { InlineImageFetch } from './inline-images'
 import { createSyncScheduler, type SchedulerClock } from './scheduler'
 import type { SyncScheduler, SettingsSource } from './scheduler'
 
@@ -59,6 +60,18 @@ export interface SyncServiceOptions {
    * fixed it.
    */
   receiving?: () => Promise<boolean | null>
+  /**
+   * Downloads `cid:` images so archived bodies are self-contained (B-05).
+   *
+   * Passed through to the runner this service builds. Absent means "do not inline": the
+   * mail still archives, it just keeps its `cid:` references, which is the behaviour
+   * every existing test of this service relies on.
+   *
+   * Ignored when a ready-made `runner` is supplied, for the same reason `provider` is:
+   * that runner is already fully configured, and silently re-wiring one of its options
+   * from here would make two owners for its behaviour.
+   */
+  inlineImages?: InlineImageFetch | undefined
   logger?: SyncLogger | undefined
 }
 
@@ -106,6 +119,7 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
       repository: options.repository,
       syncState,
       pageSize: 50,
+      ...(options.inlineImages === undefined ? {} : { inlineImages: options.inlineImages }),
       ...(logger === undefined ? {} : { logger }),
     })
   }

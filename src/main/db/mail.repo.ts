@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { normaliseRecipients, searchTextOf } from '../core/mime'
+import {
+  bareMessageId,
+  resolveThread,
+  threadingInputFromHeaders,
+} from '../core/threading'
+import type { InlineSkip } from '../core/sync/inline-images'
 import type { MailDatabase } from './index'
 import type { InboundAttachmentRef, InboundDetail, InboundSummary } from '../resend/provider'
 
@@ -22,6 +28,13 @@ import type { InboundAttachmentRef, InboundDetail, InboundSummary } from '../res
  *  4. **The whole write is one transaction.** A half-written mail (row, no
  *     recipients) would vanish from any query that joins recipients.
  *
+ * Two more rules were added by later tickets and are stated where they live rather
+ * than here, because each is one line of SQL with its own reasoning:
+ *
+ *  - **`thread_id` is settled once** (B-04): {@link MailRepository.saveInbound}.
+ *  - **`cid:` skip markers are written after the ingest** (B-05):
+ *    {@link MailRepository.applyInlineImages}.
+ *
  * `search_text` uses `core/mime`, so there is exactly one implementation of
  * "prefer the text part, otherwise strip the HTML" (B-03).
  */
@@ -41,6 +54,39 @@ export interface SaveResult {
   inserted: boolean
 }
 
+/**
+ * How B-05's skips are stored (`InlineSkip` from `core/sync/inline-images`).
+ *
+ * Re-exported rather than redeclared: the archive and the inliner must agree on the
+ * token, and two structurally identical declarations are how they would stop agreeing.
+ *
+ * `skipped` is the schema's own value for "we looked and decided not to take it". Both
+ * reasons land there rather than one being `failed`, and that is deliberate: `failed`
+ * is B-06's *retryable* file-download state, whereas inlining is a one-time archive
+ * step — the body is already stored, so nothing would re-attempt it a minute later.
+ * Leaving these rows in `pending`/`failed` would make B-06 retry an inline image
+ * forever for no benefit.
+ *
+ * The reason is kept in `error_message` as a machine token so the renderer can say
+ * "过大" or "下载失败" instead of showing a silently broken image.
+ */
+export type InlineSkipMarker = InlineSkip
+
+/** One post-archive inline-image update (B-05). */
+export interface ApplyInlineImagesInput {
+  /** The provider id of the mail whose body was re-resolved. */
+  resendEmailId: string
+  /** The HTML to store, or `null` when the original had no HTML part. */
+  html: string | null
+  /** The detail's attachments, used to tell `inline` images from ordinary files. */
+  attachments: readonly InboundAttachmentRef[]
+  /**
+   * Images this pass could not inline. Always the *complete* answer for the mail, not a
+   * delta, because it is what withdraws markers that no longer apply.
+   */
+  skipped: readonly InlineSkipMarker[]
+}
+
 export interface MailRepository {
   /** Archives a fully-fetched mail. Idempotent on `resendEmailId`. */
   saveInbound(detail: InboundDetail): SaveResult
@@ -52,6 +98,19 @@ export interface MailRepository {
    * without changing anything.
    */
   saveFailedInbound(summary: InboundSummary): SaveResult
+  /**
+   * Replaces the archived HTML body and the B-05 skip markers, together.
+   *
+   * The second half of the ingest, and it exists as its own call because
+   * `docs/v1-scope.md` §6.2 rule 3 puts the `cid:` image download **after** the archive
+   * transaction: the row and its attachments land first, so a slow image cannot delay
+   * them, and this step fills in the resolved body afterwards.
+   *
+   * Idempotent, and a no-op on a row that is not `complete` (there is no body to
+   * improve, and writing one would make a placeholder look archived). Returns nothing:
+   * the caller already knows what it inlined.
+   */
+  applyInlineImages(input: ApplyInlineImagesInput): void
   /**
    * The ids a normal watermark pass may stop on.
    *
@@ -75,6 +134,7 @@ export interface MailRepository {
 interface EmailRow {
   id: string
   resend_email_id: string
+  thread_id: string
   sync_status: string
 }
 
@@ -89,43 +149,26 @@ function serialiseHeaders(headers: Record<string, string> | null): string | null
   return headers === null ? null : JSON.stringify(headers)
 }
 
-/**
- * Reads one header case-insensitively.
- *
- * V-003 §2 measured that every key the account returned was lower-case, but the
- * type is `Record<string, string>` and nothing guarantees that forever. One
- * `toLowerCase()` match here means threading cannot silently stop working the day
- * Resend changes casing.
- */
-function headerValue(headers: Record<string, string> | null, name: string): string | null {
-  if (headers === null) return null
-  const wanted = name.toLowerCase()
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() === wanted && value.trim().length > 0) return value.trim()
-  }
-  return null
-}
-
-/**
- * Strips the angle brackets `Message-ID` is conventionally wrapped in.
- *
- * `In-Reply-To` is stored without them so a comparison against `message_id` does
- * not depend on the sender having formatted both the same way (B-04's job; this
- * just keeps the column consistent).
- */
-function bareMessageId(raw: string | null): string | null {
-  if (raw === null) return null
-  const trimmed = raw.trim().replace(/^<(.*)>$/s, '$1').trim()
-  return trimmed.length > 0 ? trimmed : null
-}
-
 export function createMailRepository(options: MailRepositoryOptions): MailRepository {
   const database = options.database
   const now = options.now ?? (() => new Date())
   const newId = options.newId ?? (() => randomUUID())
 
   const findStatement = database.prepare(
-    'SELECT id, resend_email_id, sync_status FROM received_emails WHERE resend_email_id = ?',
+    'SELECT id, resend_email_id, thread_id, sync_status FROM received_emails WHERE resend_email_id = ?',
+  )
+  /**
+   * "What thread does this message id belong to?"
+   *
+   * The mailbox needs at least `thread_id` and `sync_status` here. Two rows can
+   * share a `message_id` only if a sender reused one; the oldest local row wins,
+   * because that is the one a later reply can have been written against.
+   */
+  const threadLookupStatement = database.prepare(
+    `SELECT thread_id FROM received_emails
+      WHERE message_id = ?
+      ORDER BY created_at ASC
+      LIMIT 1`,
   )
   const insertStatement = database.prepare(
     `INSERT INTO received_emails
@@ -145,17 +188,71 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
     'INSERT INTO email_recipients (email_id, address, kind) VALUES (?, ?, ?)',
   )
   /**
-   * Insert-or-ignore for attachments, and deliberately **not** an upsert.
+   * Insert-or-ignore for attachment metadata, and deliberately **not** an upsert.
    *
-   * B-06 owns `download_status` and `local_path`. A re-sync that overwrote them
-   * with `pending`/`NULL` would orphan a file that had already been downloaded,
-   * so this only supplies the metadata a fresh row needs.
+   * `download_status` and `local_path` belong to whoever sets them: B-06 for a file the
+   * user downloads, B-05 for an inline image it could not resolve (see
+   * {@link markAttachmentSkipped}). A re-sync that reset the row to `pending`/`NULL`
+   * would orphan a downloaded file and erase a skip reason, so this only supplies the
+   * metadata a fresh row needs.
    */
   const insertAttachment = database.prepare(
     `INSERT INTO attachments
        (id, email_id, resend_attachment_id, filename, content_type, size, download_status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
      ON CONFLICT (email_id, resend_attachment_id) DO NOTHING`,
+  )
+  /**
+   * Records why an inline image is missing from the archived body (B-05).
+   *
+   * Moves a row that is `pending` **or already `skipped`**. Both matter:
+   *
+   *  - `pending` is the normal first answer for a fresh mail;
+   *  - `skipped` is the *next* sync's answer, and the reason may have changed
+   *    (`failed` last time, `too-large` now that the detail reports a bigger size).
+   *    A `WHERE download_status = 'pending'` guard would leave the stale reason in
+   *    place forever, and the reason is what the UI shows.
+   *
+   * Deliberately never touches `done` (the user saved the file) or `failed` (B-06's
+   * retryable state): those are B-06's to move, not this step's.
+   */
+  const markAttachmentSkipped = database.prepare(
+    `UPDATE attachments
+        SET download_status = 'skipped', error_message = ?
+      WHERE email_id = ? AND resend_attachment_id = ?
+        AND download_status IN ('pending','skipped')`,
+  )
+  /**
+   * Withdraws a previous skip, when a later pass managed to inline the image.
+   *
+   * A skip describes the *archived body*: "this image is missing from the stored HTML".
+   * If the next scan gets the bytes the body gains the image, so the marker has to go
+   * with it — otherwise the row would claim a picture is missing that the mail shows.
+   *
+   * Scope is `skipped` only. `done` belongs to B-06 (the user saved the file) and
+   * `failed` to its retry state; neither is this step's to move.
+   */
+  const clearAttachmentSkip = database.prepare(
+    `UPDATE attachments
+        SET download_status = 'pending', error_message = NULL
+      WHERE email_id = ? AND resend_attachment_id = ? AND download_status = 'skipped'`,
+  )
+  /**
+   * Stores a body that changed after the archive write (B-05 inlining).
+   *
+   * `docs/v1-scope.md` §6.2 rule 3 puts the `cid:` download *after* the ingest
+   * transaction, so the inlined HTML arrives one step later than the row. Only the two
+   * body columns move: `search_text` is derived from the text part (which inlining
+   * never changes) and every other column belongs to the ingest write.
+   *
+   * Guarded on `sync_status = 'complete'` on purpose. A `failed` placeholder has no
+   * body to improve, and letting this write one would make a row look archived while
+   * missing its recipients and attachments.
+   */
+  const updateHtmlBody = database.prepare(
+    `UPDATE received_emails
+        SET html_body = ?
+      WHERE resend_email_id = ? AND sync_status = 'complete'`,
   )
 
   function writeRecipients(
@@ -184,22 +281,91 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
     }
   }
 
+  /**
+   * Records why `cid:` images are missing from the archived body (B-05).
+   *
+   * Called **after** the mail's own transaction, because `docs/v1-scope.md` §6.2 rule 3
+   * puts the image download after the archive write. That makes it a separate
+   * statement, so it has to be idempotent: the next scan re-runs it with a fresh answer.
+   *
+   * Three rules, each from a way the naive version lied:
+   *
+   *  1. **Only `inline` attachments are considered.** A `skipped` ordinary file belongs
+   *     to B-06's state machine; clearing it because this pass happened not to inline an
+   *     image would resurrect a file that was deliberately declined.
+   *  2. **A skip overwrites a previous skip, whatever its value.** The reason is what
+   *     the UI uses to explain the gap, so `failed` → `too-large` must update. It still
+   *     refuses to overwrite `done`, which is B-06's.
+   *  3. **`skips` is the complete answer for the mail**, not a delta — that is what lets
+   *     an image this pass *did* inline have its old marker withdrawn.
+   */
+  function writeInlineSkips(
+    emailId: string,
+    attachments: readonly InboundAttachmentRef[],
+    skips: readonly InlineSkipMarker[],
+  ): void {
+    const inlineIds = new Set(
+      attachments.filter((attachment) => attachment.disposition === 'inline').map((a) => a.id),
+    )
+    const skippedIds = new Set(skips.map((skip) => skip.attachmentId))
+
+    // Withdraw a marker only for an inline image this pass reconsidered and inlined.
+    for (const id of inlineIds) {
+      if (!skippedIds.has(id)) clearAttachmentSkip.run(emailId, id)
+    }
+    for (const skip of skips) {
+      if (inlineIds.has(skip.attachmentId)) {
+        markAttachmentSkipped.run(skip.reason, emailId, skip.attachmentId)
+      }
+    }
+  }
+
+  /**
+   * The thread a local `message_id` belongs to, for `resolveThread`'s lookup.
+   *
+   * Deliberately does **not** exclude the row being written: a new row is not in
+   * the table yet, and an existing row is only asked about when it is a `failed`
+   * placeholder being repaired (see {@link MailRepository.saveInbound}).
+   */
+  function lookupThread(messageId: string): string | null {
+    const row = threadLookupStatement.get(messageId) as { thread_id: string } | undefined
+    return row?.thread_id ?? null
+  }
+
   return {
     saveInbound(detail) {
       const timestamp = now().toISOString()
-      const messageId = bareMessageId(headerValue(detail.headers, 'message-id') ?? detail.messageId)
-      const inReplyTo = bareMessageId(headerValue(detail.headers, 'in-reply-to'))
+      const threading = threadingInputFromHeaders({
+        headers: detail.headers,
+        messageId: detail.messageId,
+        resendEmailId: detail.resendEmailId,
+      })
       const searchText = searchTextOf({ text: detail.text, html: detail.html })
-      // B-04 owns thread merging (References reverse-scan → `in_reply_to` → own
-      // `message_id` → `resend_email_id`). None of that happens here; this is **step 3
-      // of 3** in that ladder, applied unconditionally because a row must have *some*
-      // `thread_id` and an empty one would make every later thread query ambiguous.
-      // When B-04 lands it will resolve the parent first and fall through to this same
-      // fallback, so the rule stays in one place.
-      const threadId = messageId ?? detail.resendEmailId
 
       const result = database.transaction((): SaveResult => {
         const existing = findStatement.get(detail.resendEmailId) as EmailRow | undefined
+
+        /**
+         * B-04's ladder decides the thread **once**, when the row is first settled.
+         *
+         * Two separate rules are folded into this decision and they must not be
+         * collapsed:
+         *
+         *  1. A row that is already archived keeps its `thread_id`. §6.1 allows a late
+         *     original to fork the conversation, and rethreading a re-synced mail would
+         *     silently move a conversation the user may be reading.
+         *  2. The one exception is a `failed` placeholder: it was written without
+         *     headers, so its thread was a guess rather than a decision. Repairing it
+         *     is where the ladder is allowed to settle for an existing row.
+         *
+         * The kept value is read straight from the row rather than through a fabricated
+         * `ThreadResolution`: nothing here resolved anything, and reporting a rung would
+         * be an audit field that lies about how the id was chosen.
+         */
+        const settleThread = existing === undefined || existing.sync_status === 'failed'
+        const threadId = settleThread
+          ? resolveThread(threading, lookupThread).threadId
+          : existing.thread_id
 
         if (existing === undefined) {
           const id = newId()
@@ -213,8 +379,8 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
             detail.html,
             searchText,
             serialiseHeaders(detail.headers),
-            messageId,
-            inReplyTo,
+            threading.messageId,
+            threading.inReplyTo,
             detail.createdAt,
             'complete',
             timestamp,
@@ -237,8 +403,8 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
           detail.html,
           searchText,
           serialiseHeaders(detail.headers),
-          messageId,
-          inReplyTo,
+          threading.messageId,
+          threading.inReplyTo,
           detail.createdAt,
           'complete',
           detail.resendEmailId,
@@ -256,6 +422,21 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
       return result
     },
 
+    applyInlineImages(input) {
+      database.transaction((): void => {
+        const existing = findStatement.get(input.resendEmailId) as EmailRow | undefined
+        // A row that is not archived yet (or never will be) has no body to improve.
+        if (existing === undefined || existing.sync_status !== 'complete') return
+
+        // Only write when the inliner actually produced HTML. `null` in the input means
+        // the mail has no HTML part, which is a fact about the mail, not a new body.
+        if (input.html !== null) updateHtmlBody.run(input.html, input.resendEmailId)
+
+        // `resend_email_id` is unique per mail, so the row id is the attachment scope.
+        writeInlineSkips(existing.id, input.attachments, input.skipped)
+      })()
+    },
+
     saveFailedInbound(summary) {
       const result = database.transaction((): SaveResult => {
         const existing = findStatement.get(summary.resendEmailId) as EmailRow | undefined
@@ -268,17 +449,20 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
 
         const id = newId()
         const timestamp = now().toISOString()
+        const bareOwnId = bareMessageId(summary.messageId)
         insertStatement.run(
           id,
           summary.resendEmailId,
-          summary.messageId.length > 0 ? bareMessageId(summary.messageId) : summary.resendEmailId,
+          // A placeholder has no headers, so the ladder cannot merge it yet. It gets
+          // the two "start a thread" rungs and is re-resolved when the body arrives.
+          bareOwnId ?? summary.resendEmailId,
           summary.from,
           summary.subject,
           null,
           null,
           '',
           null,
-          bareMessageId(summary.messageId),
+          bareOwnId,
           null,
           summary.createdAt,
           'failed',
