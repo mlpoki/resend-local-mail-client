@@ -27,13 +27,39 @@ import { auditAction, type AuditWriter } from './audit'
 import { httpFailure, withTimeout, type HttpFetch, type HttpResponseLike } from './http-bytes'
 
 /**
- * The longest filename segment this module will create.
+ * The longest full path this module will produce, in characters.
  *
- * NTFS allows 255 UTF-16 code units per segment and Windows refuses a full path over
- * 260 unless long paths are enabled. The attachment is prefixed with
- * `<attachmentId>-`, and ids are UUID-shaped (36), so a 120-unit name leaves ample
- * room for the prefix, the email id directory and the `userData` root while staying
- * far below both limits.
+ * **260 is the classic Windows MAX_PATH**, and it is the limit that actually applies:
+ * measured 2026-11-15, `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled`
+ * defaults to **0**, so a stock machine refuses `CreateFileW` on anything longer even though
+ * the API exists. A dev box with the switch on hides the problem completely, which is how
+ * this was missed: the original 120-character *filename* cap produced a 267-character
+ * *path* for a long root, and only a machine with long paths enabled would ever notice.
+ *
+ * So the budget is a property of the whole path, not of the filename. {@link
+ * buildAttachmentPath} subtracts its own directory prefix and pins the temp suffix before
+ * asking for a name, and the filename cap is the ceiling that applies when the root is
+ * short enough that 260 is not the binding constraint.
+ */
+export const MAX_ATTACHMENT_PATH_LENGTH = 260
+
+/**
+ * The longest suffix appended to a target path for the temporary write-then-rename file.
+ *
+ * `\\.<pid>.part`, and a Windows pid is a `DWORD`, so the worst case is `\\.4294967295.part`
+ * = 17 characters. Reserved up front rather than measured per write, because the path has
+ * to be decided once, before the process id-dependent name exists.
+ */
+export const TEMPORARY_SUFFIX_RESERVE = 17
+
+/**
+ * The ceiling on a filename when the path limit is not the binding constraint.
+ *
+ * NTFS allows 255 UTF-16 code units per segment, so this is not a filesystem rule: it is a
+ * readability bound. A name longer than this is not a filename a user recognises, and the
+ * id prefix plus the mail directory already consume the interesting part of MAX_PATH. When
+ * the root is long, {@link buildAttachmentPath} asks for something *shorter* than this; when
+ * it is short, this is what applies.
  */
 export const MAX_ATTACHMENT_FILENAME_LENGTH = 120
 
@@ -99,6 +125,23 @@ const ILLEGAL_FILENAME_CHARS = /[<>:"|?*\u0000-\u001f]/g
  * (e.g. `attachment-3`) rather than a constant that collides across a mail.
  */
 export function sanitiseAttachmentFilename(raw: string | null, fallback: string): string {
+  return sanitiseToBudget(raw, fallback, MAX_ATTACHMENT_FILENAME_LENGTH)
+}
+
+/**
+ * The sanitiser with an explicit character budget.
+ *
+ * Split out because {@link buildAttachmentPath} often needs a *tighter* budget than the
+ * generic one: the filename cap knows nothing about how deep `userData` is, so a long root
+ * plus a 120-character name still exceeds MAX_PATH. That is a real failure this module hit
+ * (measured 2026-11-15: a 267-character temp path), so the caller that can see the whole
+ * path supplies the number.
+ */
+function sanitiseToBudget(
+  raw: string | null,
+  fallback: string,
+  budget: number,
+): string {
   // Both separators, unconditionally: a `/` is legal in a Linux filename but this app
   // only targets Windows, and treating `/` as structure is the safer reading of an
   // attacker-controlled name on any platform.
@@ -113,9 +156,11 @@ export function sanitiseAttachmentFilename(raw: string | null, fallback: string)
   const withoutLeadingDots = trimmed.replace(/^\.+/, '')
 
   const cleaned = escapeReservedName(withoutLeadingDots)
-  if (cleaned.length === 0) return fallback
+  if (cleaned.length === 0) {
+    return truncateKeepingExtension(fallback, budget) || fallback
+  }
 
-  return truncateKeepingExtension(cleaned)
+  return truncateKeepingExtension(cleaned, budget)
 }
 
 /**
@@ -134,21 +179,25 @@ function escapeReservedName(name: string): string {
 }
 
 /**
- * Cuts the name to {@link MAX_ATTACHMENT_FILENAME_LENGTH} characters, extension first.
+ * Cuts the name to `budget` characters, keeping the extension whole.
  *
- * The extension is kept whole when it fits in a quarter of the budget; otherwise it is
- * dropped, because a 100-character "extension" is not one and keeping it would leave
- * almost no name. Measured in code units, which is what NTFS counts.
+ * The extension is kept when it fits in a quarter of the budget; otherwise it is dropped,
+ * because a 100-character "extension" is not one and keeping it would leave almost no name.
+ * Measured in code units, which is what NTFS counts.
+ *
+ * `budget` must be at least 1 or the result is empty; {@link buildAttachmentPath} clamps it
+ * before calling so this can stay a pure "cut this string" function.
  */
-function truncateKeepingExtension(name: string): string {
-  if (name.length <= MAX_ATTACHMENT_FILENAME_LENGTH) return name
+function truncateKeepingExtension(name: string, budget: number): string {
+  if (name.length <= budget) return name
+  if (budget <= 0) return ''
 
   const dot = name.lastIndexOf('.')
   const extension = dot > 0 ? name.slice(dot) : ''
   const stem = dot > 0 ? name.slice(0, dot) : name
-  const usableExtension = extension.length <= MAX_ATTACHMENT_FILENAME_LENGTH / 4 ? extension : ''
+  const usableExtension = extension.length <= budget / 4 ? extension : ''
 
-  const stemBudget = MAX_ATTACHMENT_FILENAME_LENGTH - usableExtension.length
+  const stemBudget = budget - usableExtension.length
   const truncatedStem = stem.slice(0, stemBudget).replace(/[. ]+$/, '')
 
   // A stem that cleaned away entirely would leave just the extension (`.pdf`), which
@@ -229,9 +278,43 @@ export function buildAttachmentPath(input: AttachmentPathInput): string {
   const directory = join(input.root, input.emailId)
   assertInsideRoot(input.root, directory)
 
+  /**
+   * How many characters the filename may occupy.
+   *
+   * The whole path must fit `MAX_ATTACHMENT_PATH_LENGTH`, and the temporary
+   * `\\.<pid>.part` sibling is the longest thing this module ever writes, so it is
+   * reserved here rather than discovered at write time. Everything is counted on the
+   * **resolved** path because that is what the filesystem sees.
+   *
+   * `path.length > 260` is not a hypothetical: `LongPathsEnabled` is 0 by default, and a
+   * 36-character mail id plus a 36-character attachment id plus a 120-character name
+   * inside a normal `AppData\Roaming` profile is 267 characters. The clamp is what makes
+   * the name give way to the limit instead of every download failing at `rename`.
+   */
+  const separatorAndPrefix = 1 + input.attachmentId.length + 1 // `\` + id + `-`
+  const fixed = resolve(directory).length + separatorAndPrefix + TEMPORARY_SUFFIX_RESERVE
+
+  /**
+   * When even a one-character name cannot fit, refuse instead of returning a bad path.
+   *
+   * Measured 2026-11-16: a root of 203 characters leaves a budget below 1, and the earlier
+   * `Math.max(1, …)` clamp then produced a 279-character path that `CreateFileW` rejects.
+   * Returning it was the worst option available — the caller would write, fail, and report
+   * `STORAGE_ERROR` with no hint that the *root* was the problem. A caller cannot recover
+   * from a path no filesystem accepts, so the honest answer is to say so at the point where
+   * the numbers are still visible.
+   */
+  const nameBudget = MAX_ATTACHMENT_PATH_LENGTH - fixed
+  if (nameBudget < 1) {
+    throw new AppErrorException(
+      'STORAGE_ERROR',
+      `附件目录路径过长（${String(resolve(directory).length)} 字符），无法在其中放下文件名。请把数据目录移到更短的路径下。`,
+    )
+  }
+
   // The fallback is the bare word, not `<id>-attachment`: the id is prefixed below, and
   // `<id>-<id>-attachment` is a name no user would recognise.
-  const cleaned = sanitiseAttachmentFilename(input.filename, 'attachment')
+  const cleaned = sanitiseToBudget(input.filename, 'attachment', nameBudget)
   const base = `${input.attachmentId}-${cleaned}`
   const candidate = join(directory, base)
   assertInsideRoot(input.root, candidate)
@@ -242,10 +325,19 @@ export function buildAttachmentPath(input: AttachmentPathInput): string {
   const stem = dot > 0 ? base.slice(0, dot) : base
   const extension = dot > 0 ? base.slice(dot) : ''
 
+  // A ` (N)` suffix costs characters too, so the stem is trimmed by the worst case
+  // (` (1000)` = 7) before suffixing — but only when that trim is actually needed.
+  // Trimming unconditionally would shorten a name that already fits, which shows up as a
+  // confusing `invoice (2).pd (2).pdf` instead of `invoice (2).pdf`.
+  const suffixReserve = 7
+  const stemRoom = MAX_ATTACHMENT_PATH_LENGTH - TEMPORARY_SUFFIX_RESERVE - resolve(directory).length - 1
+  const collisionStem =
+    stem.length + suffixReserve <= stemRoom ? stem : stem.slice(0, Math.max(1, stemRoom - suffixReserve))
+
   // Bounded so a bug in `takenPaths` (say, a directory that really is full) cannot spin
   // forever. At 1000 the archive is pathological; reporting it beats hanging.
   for (let suffix = 2; suffix <= 1_000; suffix += 1) {
-    const attempt = join(directory, `${stem} (${String(suffix)})${extension}`)
+    const attempt = join(directory, `${collisionStem} (${String(suffix)})${extension}`)
     assertInsideRoot(input.root, attempt)
     if (!input.takenPaths.includes(attempt)) return attempt
   }
@@ -473,12 +565,26 @@ export function createAttachmentService(
         takenPaths: [...taken, ...extra],
       })
 
-    const built = nameFor([])
-    if (!existsSync(built)) return built
+    /**
+     * Claim a name that is free **in the archive and on disk**.
+     *
+     * The builder only knows what the repository claimed, so an orphan — a file left by a
+     * crash between the write and the `done` update, or by a restore from an older backup —
+     * is invisible to it. Feeding found paths back in as "taken" is what makes the suffix
+     * loop resolve them, but it has to loop: skipping one occupied name can land on another,
+     * and the second overwrite is the same bug as the first.
+     *
+     * Bounded for the same reason the builder bounds its own loop: `existsSync` in a
+     * directory that is somehow full must not spin inside a click handler.
+     */
+    const claimed: string[] = []
+    for (let attempt = 0; attempt < 1_000; attempt += 1) {
+      const candidate = nameFor(claimed)
+      if (!existsSync(candidate)) return candidate
+      claimed.push(candidate)
+    }
 
-    // The builder only knows what the repository claimed. An orphan still occupies the
-    // name, so tell the builder it is taken and let its suffix loop resolve it.
-    return nameFor([built])
+    throw new AppErrorException('STORAGE_ERROR', '附件目录中无法找到可用的文件名。')
   }
 
   return {

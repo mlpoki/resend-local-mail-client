@@ -158,6 +158,19 @@ describe('attachment repository', () => {
     expect(row?.localPath).toBe('/data/attachments/email-1/a-invoice.pdf')
   })
 
+  it('reports whether the row it tried to mark actually existed', () => {
+    // The boolean exists so a caller can tell "recorded" from "the row vanished while the
+    // download ran" — a mail emptied into the trash during a slow fetch deletes its
+    // attachment rows by cascade. Returning `void` would make that indistinguishable from a
+    // successful write, and the caller would log a failure against a row nobody can see.
+    const { mail, attachments } = harness()
+    const saved = mail.saveInbound(detail())
+    const id = rows(attachments, saved.id)[0]!.id
+
+    expect(attachments.markFailed({ id, message: '第一次失败' })).toBe(true)
+    expect(attachments.markFailed({ id: 'gone', message: '不存在的行' })).toBe(false)
+  })
+
   it('never moves a row into skipped', () => {
     // `skipped` describes an inline image B-05 declined to inline. This repository has
     // no method that writes it, which is the point: a download that is not started is

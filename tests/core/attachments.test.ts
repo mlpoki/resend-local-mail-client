@@ -224,6 +224,28 @@ describe('attachment paths stay inside the attachment root', () => {
     expect(result).toBe(join(ROOT, 'email-1', 'att-1-invoice (3).pdf'))
   })
 
+  it('reports an exhausted collision space instead of looping', () => {
+    // The bound exists because `takenPaths` is caller-supplied data, and a bug there (or a
+    // directory genuinely holding 1000 copies) must not spin forever inside a click handler.
+    // Reaching this state needs 1000 already-claimed paths, so it is built rather than
+    // written out.
+    const taken = Array.from({ length: 1_000 }, (_, index) =>
+      index === 0
+        ? join(ROOT, 'email-1', 'att-1-invoice.pdf')
+        : join(ROOT, 'email-1', `att-1-invoice (${String(index + 1)}).pdf`),
+    )
+
+    expect(() =>
+      buildAttachmentPath({
+        root: ROOT,
+        emailId: 'email-1',
+        attachmentId: 'att-1',
+        filename: 'invoice.pdf',
+        takenPaths: taken,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'STORAGE_ERROR' }))
+  })
+
   it('uses the attachment id as the fallback name when the sender gave none', () => {
     const result = buildAttachmentPath({
       root: ROOT,
@@ -235,6 +257,48 @@ describe('attachment paths stay inside the attachment root', () => {
 
     // `att-1-att-1` would be silly; the fallback is the bare id.
     expect(result).toBe(join(ROOT, 'email-1', 'att-1-attachment'))
+  })
+
+  it('keeps the whole path inside the classic Windows limit', () => {
+    // Measured 2026-11-16: `LongPathsEnabled` defaults to **0** on Windows, so a path over
+    // 260 characters fails to write on a stock machine even though this dev box has the
+    // switch on. The 120-character filename cap alone is not enough — it does not know how
+    // long the `userData` root is — so the builder budgets against the *whole* path.
+    //
+    // The temporary `<target>.<pid>.part` is the longest name this module ever writes, and
+    // it is what a failure here would break: the rename would never run and every large
+    // attachment would fail with STORAGE_ERROR for a reason the message could not explain.
+    const deepRoot = 'C:\\Users\\mlpok\\AppData\\Roaming\\resend-local-mail-client\\attachments'
+    const result = buildAttachmentPath({
+      root: deepRoot,
+      emailId: 'a'.repeat(36),
+      attachmentId: 'b'.repeat(36),
+      filename: `${'x'.repeat(400)}.pdf`,
+      takenPaths: [],
+    })
+
+    // `<pid>.part` is at most `\\.4294967295.part` = 17 characters.
+    const longestTemporary = `${result}.4294967295.part`
+    expect(longestTemporary.length).toBeLessThanOrEqual(260)
+    // And the extension still survives, because that is what tells the user it is a PDF.
+    expect(result.endsWith('.pdf')).toBe(true)
+  })
+
+  it('refuses a root so deep that no filename could fit, rather than returning one that cannot be written', () => {
+    // Measured 2026-11-16: a 203-character root leaves a budget below 1. Clamping it to 1
+    // produced a 279-character path that `CreateFileW` rejects — so the download "succeeded"
+    // in building a path and then failed at the write, with a message that blamed storage
+    // rather than the directory depth. There is no recovery from a path the filesystem
+    // cannot accept, so the honest answer is a refusal that names the real cause.
+    expect(() =>
+      buildAttachmentPath({
+        root: `C:\\${'d'.repeat(203)}`,
+        emailId: 'a'.repeat(36),
+        attachmentId: 'b'.repeat(36),
+        filename: 'x.pdf',
+        takenPaths: [],
+      }),
+    ).toThrow(expect.objectContaining({ code: 'STORAGE_ERROR' }))
   })
 
   it('rejects an email id that could escape the root', () => {
@@ -652,6 +716,40 @@ describe('attachment download', () => {
     // The orphan is untouched and the new file has the real bytes.
     expect(readFileSync(target, 'utf8')).toBe('ORPHAN')
     expect(new Uint8Array(readFileSync(result.localPath))).toEqual(PDF_BYTES)
+  })
+
+  it('steps past more than one orphan instead of overwriting the second', async () => {
+    // Two orphans in a row is reachable: the first crash left `ra-1-invoice.pdf`, a second
+    // left `ra-1-invoice (2).pdf`, and no row ever claimed either. A resolver that only
+    // skips one would return `(2)` — which is occupied — and the rename would destroy it.
+    // That is the same bug as the single-orphan case, just one iteration further out.
+    const harness = serviceHarness({
+      detail: {
+        attachments: [
+          {
+            id: 'ra-1',
+            filename: 'invoice.pdf',
+            size: 4,
+            contentType: 'application/pdf',
+            contentId: null,
+            disposition: 'attachment',
+          },
+        ],
+      },
+    })
+    const directory = join(harness.root, harness.emailId)
+    mkdirSync(directory, { recursive: true })
+    const first = join(directory, 'ra-1-invoice.pdf')
+    const second = join(directory, 'ra-1-invoice (2).pdf')
+    writeFileSync(first, 'ORPHAN-1')
+    writeFileSync(second, 'ORPHAN-2')
+
+    const result = await harness.service.download({ attachmentId: harness.attachmentId })
+
+    expect(result.localPath).toBe(join(directory, 'ra-1-invoice (3).pdf'))
+    // Both orphans survive untouched.
+    expect(readFileSync(first, 'utf8')).toBe('ORPHAN-1')
+    expect(readFileSync(second, 'utf8')).toBe('ORPHAN-2')
   })
 
   it('reuses its own recorded path instead of suffixing forever', async () => {
