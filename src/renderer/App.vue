@@ -107,6 +107,22 @@ function openCredentialSetup(): void {
 function openDomains(): void {
   view.value = 'domains'
 }
+
+/**
+ * Opens one mail.
+ *
+ * The detail page is ticket 10 (`MailDetail.vue` + `mail.get` + the sandboxed body), so
+ * there is nothing to navigate to yet. The list deliberately still emits the event: the row
+ * is already marked read by the store, which is the half of "click a row" that belongs to
+ * this ticket, and leaving the handler out would make the next ticket restructure the list
+ * instead of filling in one function.
+ *
+ * The id is logged rather than shown, because a toast saying "opening m3" would be a promise
+ * the app cannot keep.
+ */
+function onOpenMail(payload: { id: string }): void {
+  console.info('[mail] open requested', payload.id)
+}
 </script>
 
 <template>
@@ -165,6 +181,7 @@ function openDomains(): void {
       :mail-count="sync.report.value?.mailCount ?? null"
       @configure="openCredentialSetup"
       @open-domains="openDomains"
+      @open="onOpenMail"
     />
 
     <Domains v-else @configure-credentials="openCredentialSetup" />

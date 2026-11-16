@@ -1,0 +1,354 @@
+import { computed, ref } from 'vue'
+import { IpcFailure, callIpc, describeCode, describeFailure } from '../lib/api'
+import { isUnread } from '../components/mail-list-format'
+import type { AppErrorCode } from '../../shared/errors'
+import type { MailFolder } from '../../shared/schemas/mail'
+import type { AddressSummary, MailListPage, MailListRow } from '../../shared/schemas/mail-types'
+
+/**
+ * The list, its filters and its flags (B-07 / B-08 / B-09 / B-12).
+ *
+ * One module-level instance, like the credential, domain and sync stores: the address chips,
+ * the search box and the rows are three views of one query, and two copies would let them
+ * disagree about what the user is looking at.
+ *
+ * ## The optimistic update, and why the rollback is the interesting half
+ *
+ * B-12 requires 已读 / 星标 / 归档 to take effect immediately and roll back on failure. So
+ * {@link setStarred} applies the new value to the row *before* the write is sent, and on
+ * failure puts back **the value the row had**, not `false`. The difference is the whole bug:
+ * a mail that was already starred and whose unstar failed would, on a naive rollback, come
+ * back unstarred — indistinguishable from success, and wrong.
+ *
+ * Two rules fall out of that and are stated where they are implemented:
+ *
+ *  - **Archiving removes the row from `inbox`, and only from `inbox`.** `starred` spans
+ *    archived mail, so removing it there would make a starred mail vanish when the user
+ *    archived it. The view decides, not the flag.
+ *  - **A row that is no longer in the list is ignored, not written.** A click on a row a
+ *    poll already removed is stale; sending the write would change a mail the user cannot
+ *    see, and there would be no row to roll back onto.
+ *
+ * ## What is *not* optimistic
+ *
+ * The page read. A failed read keeps the last good rows and surfaces the code separately:
+ * blanking the list would be an assertion that the archive is empty, which is the same lie
+ * `inbox-guide.ts` exists to prevent.
+ */
+
+/**
+ * The row, page and address shapes come from `shared/`, not from a local copy: they are §5's
+ * contract, the main process returns them, and a second declaration here would be a second
+ * thing to keep in step. Aliased to the names this store uses.
+ */
+export type MailRow = MailListRow
+export type AddressEntry = AddressSummary
+type PageData = MailListPage
+
+/** The outcome of a write, so a component can react without catching. */
+export type FlagOutcome = { ok: true } | { ok: false; code: AppErrorCode }
+
+const folder = ref<MailFolder>('inbox')
+const address = ref<string | null>(null)
+const query = ref('')
+const rows = ref<MailRow[]>([])
+const addresses = ref<AddressEntry[]>([])
+const total = ref(0)
+const unreadTotal = ref(0)
+const nextCursor = ref<string | null>(null)
+const loading = ref(false)
+const loadingMore = ref(false)
+/** True once a page has been read, so "empty" can be told apart from "not loaded". */
+const loaded = ref(false)
+/** The last read failure, kept apart from `actionError` so the two do not overwrite. */
+const error = ref<{ code: AppErrorCode; message: string } | null>(null)
+/** Copy for the last failed write, already mapped to §8's phrasing. */
+const actionError = ref<string | null>(null)
+
+/** Whether another page exists *for the current filter*. */
+const hasMore = computed(() => nextCursor.value !== null)
+
+function bridge(): NonNullable<Window['api']> {
+  const api = window.api
+  if (!api) throw new Error('IPC bridge is unavailable')
+  return api
+}
+
+/** The request for the current filter, with blanks omitted rather than sent empty. */
+function filterInput(): { folder: MailFolder; address?: string; query?: string } {
+  const trimmedAddress = address.value?.trim() ?? ''
+  const trimmedQuery = query.value.trim()
+  return {
+    folder: folder.value,
+    ...(trimmedAddress.length > 0 ? { address: trimmedAddress } : {}),
+    ...(trimmedQuery.length > 0 ? { query: trimmedQuery } : {}),
+  }
+}
+
+/**
+ * Reads the first page for the current filter, replacing whatever is shown.
+ *
+ * `nextCursor` is cleared on entry so a filter change cannot resume at a position minted for
+ * the previous view — the main process refuses such a cursor with `INVALID_ARGUMENT`, so
+ * carrying it across would show the user an error instead of their mail.
+ */
+async function refresh(): Promise<void> {
+  if (!window.api) {
+    loading.value = false
+    return
+  }
+  loading.value = true
+  nextCursor.value = null
+  try {
+    const page = await callIpc<PageData>(() => bridge().mail.list(filterInput()))
+    rows.value = page.rows
+    total.value = page.total
+    unreadTotal.value = page.unreadTotal
+    nextCursor.value = page.nextCursor
+    loaded.value = true
+    error.value = null
+  } catch (failure) {
+    error.value = toError(failure)
+    // Rows are deliberately kept: a failed read says nothing about what the archive holds.
+  } finally {
+    loading.value = false
+  }
+}
+
+/** Appends the next page. A no-op before the first page, or when there is no next page. */
+async function loadMore(): Promise<void> {
+  const cursor = nextCursor.value
+  if (!window.api || cursor === null || loadingMore.value) return
+  loadingMore.value = true
+  try {
+    const page = await callIpc<PageData>(() =>
+      bridge().mail.list({ ...filterInput(), cursor }),
+    )
+    // Append rather than replace: this is a continuation, and replacing would make the list
+    // jump back to the top under the user's scroll position.
+    rows.value = [...rows.value, ...page.rows]
+    total.value = page.total
+    unreadTotal.value = page.unreadTotal
+    nextCursor.value = page.nextCursor
+    error.value = null
+  } catch (failure) {
+    error.value = toError(failure)
+  } finally {
+    loadingMore.value = false
+  }
+}
+
+/**
+ * Whether a row belongs to the folder currently being viewed.
+ *
+ * The store needs this to undo an optimistic removal correctly, and to decide which optimistic
+ * changes even *remove* a row: un-starring while looking at `starred` should make the row
+ * disappear, exactly as starring it while looking at `inbox` keeps it in place.
+ *
+ * Kept as a predicate over a row rather than as a per-action boolean because the three flags
+ * interact: a mail can be unarchived out of the `archived` view *and* leave `starred` in the
+ * same click if it was never starred. One predicate answers all of it.
+ *
+ * `trash` is deliberately not modelled: this store never sets `deleted_at` (§6.5's channels own
+ * it), so no optimistic update can move a row into or out of the trash.
+ */
+function belongsToFolder(row: MailRow, current: MailFolder): boolean {
+  switch (current) {
+    case 'inbox':
+      return !row.isArchived
+    case 'archived':
+      return row.isArchived
+    case 'starred':
+      return row.isStarred
+    case 'trash':
+      return false
+  }
+}
+
+/**
+ * The one write path, so all three flags share the optimistic shape exactly.
+ *
+ * `patch` is what the row should read while the write is in flight. Everything else follows
+ * from it: whether the row is still in this view, and what the two counts become.
+ *
+ * **The counts are adjusted from the row's own before/after, not from one flag's direction.**
+ * An earlier version did `if (patch.isRead === true && !previous.isRead) unreadTotal -= 1`,
+ * which the review caught being wrong three ways: archiving an *unread* mail out of the inbox
+ * left the unread count untouched, and marking a mail unread never put it back. The fix is to
+ * ask two questions of the (before, after) pair — did the row leave this view, and did its
+ * unread weight change — and to move each count by the answer. Both numbers describe the whole
+ * filter, not the loaded pages, so they are moved relatively rather than recounted from `rows`.
+ */
+async function writeFlag(
+  id: string,
+  patch: Partial<Pick<MailRow, 'isRead' | 'isStarred' | 'isArchived'>>,
+): Promise<FlagOutcome> {
+  if (!window.api) return { ok: false, code: 'UNKNOWN_ERROR' }
+
+  const index = rows.value.findIndex((row) => row.id === id)
+  const previous = rows.value[index]
+  // A row a poll already removed: the write would change mail the user cannot see, and there
+  // would be nothing to roll back onto.
+  if (previous === undefined) return { ok: true }
+
+  const snapshot = { rows: rows.value, total: total.value, unread: unreadTotal.value }
+  actionError.value = null
+
+  const optimistic: MailRow = { ...previous, ...patch }
+  const stays = belongsToFolder(optimistic, folder.value)
+  const nextRows = [...rows.value]
+  if (stays) nextRows[index] = optimistic
+  else nextRows.splice(index, 1)
+
+  // Everything below is expressed as a delta from the before/after pair, so no branch can
+  // forget one of the four combinations.
+  const previousUnreadWeight = isUnread(previous) ? 1 : 0
+  const nextUnreadWeight = stays && isUnread(optimistic) ? 1 : 0
+  rows.value = nextRows
+  total.value = Math.max(0, snapshot.total - (stays ? 0 : 1))
+  unreadTotal.value = Math.max(0, snapshot.unread - (previousUnreadWeight - nextUnreadWeight))
+
+  try {
+    await callIpc<unknown>(() => bridge().mail.setFlags({ id, ...patch }))
+    return { ok: true }
+  } catch (failure) {
+    // Roll back to what the store *was*: the rows, and both counts. Not `false`, not "flip it
+    // again" — the difference only shows on a mail that was already in the target state, which
+    // is exactly the case a naive rollback gets wrong.
+    rows.value = snapshot.rows
+    total.value = snapshot.total
+    unreadTotal.value = snapshot.unread
+
+    const code = failure instanceof IpcFailure ? failure.code : 'UNKNOWN_ERROR'
+    // §8 gives each code its own copy; `DATABASE_ERROR` points at the log path, which is the
+    // only actionable part of that message.
+    actionError.value =
+      failure instanceof IpcFailure ? describeCode(failure.code) : describeFailure(failure)
+    return { ok: false, code }
+  }
+}
+
+/** Marks one mail read (or unread, which the same row toggle uses). */
+function setRead(id: string, isRead: boolean): Promise<FlagOutcome> {
+  return writeFlag(id, { isRead })
+}
+
+/** Stars or unstars one mail. */
+function setStarred(id: string, isStarred: boolean): Promise<FlagOutcome> {
+  return writeFlag(id, { isStarred })
+}
+
+/**
+ * Archives or unarchives one mail.
+ *
+ * Which view the row belongs to afterwards is `belongsToFolder`'s answer, not this function's:
+ * unarchiving while the `archived` tab is open removes the row there, and archiving while
+ * `inbox` is open removes it here. An earlier version hard-coded "only `inbox` loses rows",
+ * which left a stale unarchived row sitting in the archive.
+ */
+function setArchived(id: string, isArchived: boolean): Promise<FlagOutcome> {
+  return writeFlag(id, { isArchived })
+}
+
+/** Reads the address chips. Keeps the last good list on failure, for the same reason. */
+async function refreshAddresses(): Promise<void> {
+  if (!window.api) return
+  try {
+    addresses.value = await callIpc<AddressEntry[]>(() => bridge().address.list())
+  } catch {
+    // Deliberately quiet: the chips are a filter aid, and a banner for "could not list
+    // addresses" would sit next to a list that is working.
+  }
+}
+
+function setFolder(next: MailFolder): void {
+  folder.value = next
+}
+
+/** `null` clears the address filter. */
+function setAddress(next: string | null): void {
+  address.value = next
+}
+
+function setQuery(next: string): void {
+  query.value = next
+}
+
+function toError(failure: unknown): { code: AppErrorCode; message: string } {
+  if (failure instanceof IpcFailure) return { code: failure.code, message: failure.message }
+  return {
+    code: 'UNKNOWN_ERROR',
+    message: failure instanceof Error ? failure.message : String(failure),
+  }
+}
+
+export interface MailState {
+  readonly folder: Readonly<typeof folder>
+  readonly address: Readonly<typeof address>
+  readonly query: Readonly<typeof query>
+  readonly rows: Readonly<typeof rows>
+  readonly addresses: Readonly<typeof addresses>
+  readonly total: Readonly<typeof total>
+  readonly unreadTotal: Readonly<typeof unreadTotal>
+  readonly loading: Readonly<typeof loading>
+  readonly loadingMore: Readonly<typeof loadingMore>
+  readonly loaded: Readonly<typeof loaded>
+  readonly hasMore: Readonly<typeof hasMore>
+  readonly error: Readonly<typeof error>
+  readonly actionError: Readonly<typeof actionError>
+  refresh(): Promise<void>
+  loadMore(): Promise<void>
+  refreshAddresses(): Promise<void>
+  setFolder(next: MailFolder): void
+  setAddress(next: string | null): void
+  setQuery(next: string): void
+  setRead(id: string, isRead: boolean): Promise<FlagOutcome>
+  setStarred(id: string, isStarred: boolean): Promise<FlagOutcome>
+  setArchived(id: string, isArchived: boolean): Promise<FlagOutcome>
+}
+
+const state: MailState = {
+  folder,
+  address,
+  query,
+  rows,
+  addresses,
+  total,
+  unreadTotal,
+  loading,
+  loadingMore,
+  loaded,
+  hasMore,
+  error,
+  actionError,
+  refresh,
+  loadMore,
+  refreshAddresses,
+  setFolder,
+  setAddress,
+  setQuery,
+  setRead,
+  setStarred,
+  setArchived,
+}
+
+export function useMail(): MailState {
+  return state
+}
+
+/** Drops all list state; a test that asserts a clean slate needs this. */
+export function resetMailStore(): void {
+  folder.value = 'inbox'
+  address.value = null
+  query.value = ''
+  rows.value = []
+  addresses.value = []
+  total.value = 0
+  unreadTotal.value = 0
+  nextCursor.value = null
+  loading.value = false
+  loadingMore.value = false
+  loaded.value = false
+  error.value = null
+  actionError.value = null
+}

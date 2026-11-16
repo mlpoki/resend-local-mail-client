@@ -16,8 +16,11 @@ import { createSyncStateRepository } from './db/sync-state.repo'
 import { closeDatabase, openDatabase, type MailDatabase } from './db'
 import { getLogger, initAppLogger } from './log'
 import { createAttachmentHandlers } from './ipc/attachment'
+import { createAddressHandlers } from './ipc/address'
 import { createCredentialHandlers } from './ipc/credential'
 import { createDomainHandlers } from './ipc/domain'
+import { createMailFlagHandlers } from './ipc/mail-flags'
+import { createMailListHandlers } from './ipc/mail-list'
 import { createSettingsHandlers } from './ipc/settings'
 import { createSyncHandlers } from './ipc/sync'
 import { createIpcRouter, registerIpcHandlers, type IpcHandlerMap } from './ipc/registry'
@@ -214,6 +217,24 @@ function buildServices(archive: MailDatabase): AppServices {
 
     ...createSettingsHandlers({ store: settingsStore }),
     ...createSyncHandlers({ service: sync }),
+
+    /**
+     * Ticket 09: the list, its search/filter, its flags, and the address chips.
+     *
+     * `mail.list` and `address.list` take the archive directly rather than a service: they
+     * are read-only queries with no policy of their own, and the folder mapping lives in
+     * `db/mail.query.ts` where `scripts/bench-search.ts` can reach it without Electron.
+     * `mail.setFlags` goes through the repository because it owns the partial-update rule
+     * and the `DATABASE_ERROR` mapping B-12's rollback depends on.
+     */
+    ...createMailListHandlers({ database: archive }),
+    ...createMailFlagHandlers({
+      repository: mailRepository,
+      // §7.9: a flag write is a user write, so it lands in `audit_logs` like the others.
+      audit,
+      logger: logger.child('mail'),
+    }),
+    ...createAddressHandlers({ database: archive }),
     ...createAttachmentHandlers({
       service: createAttachmentService({
         // §4.5's directory: a sibling of `database/` and `logs/` under `userData`, so a

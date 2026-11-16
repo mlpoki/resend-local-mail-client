@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { AppErrorException } from '../../shared/errors'
 import { normaliseRecipients, searchTextOf } from '../core/mime'
 import {
   bareMessageId,
@@ -72,6 +73,19 @@ export interface SaveResult {
  */
 export type InlineSkipMarker = InlineSkip
 
+/** What `setFlags` accepts: at least one flag, each independently optional (B-12). */
+export interface SetFlagsInput {
+  id: string
+  /**
+   * `undefined` and `false` are different requests: `undefined` means "leave this flag
+   * alone", `false` means "clear it". Stated explicitly because `exactOptionalPropertyTypes`
+   * is on and the distinction is the caller's, not the type system's.
+   */
+  isRead?: boolean | undefined
+  isStarred?: boolean | undefined
+  isArchived?: boolean | undefined
+}
+
 /** One post-archive inline-image update (B-05). */
 export interface ApplyInlineImagesInput {
   /** The provider id of the mail whose body was re-resolved. */
@@ -111,6 +125,28 @@ export interface MailRepository {
    * the caller already knows what it inlined.
    */
   applyInlineImages(input: ApplyInlineImagesInput): void
+  /**
+   * Moves the read / starred / archived flags on one mail (B-12).
+   *
+   * The list is optimistic, so this is the write the UI has already shown by the time it
+   * runs; a silent no-op would leave a row that flipped and never flipped back.
+   *
+   * Three rules, each a way the obvious implementation lies:
+   *
+   *  1. **Only the named flags move.** The renderer sends what the user changed, and
+   *     `undefined` means "leave it" — not "false". Clearing an unmentioned flag would make
+   *     marking a mail read silently unstar it.
+   *  2. **An unknown id throws.** A row that is not there means the caller's list is stale;
+   *     answering `ok` would confirm a change against nothing.
+   *  3. **An empty patch throws.** There is nothing to confirm, and `ok` would make the
+   *     caller's optimistic update look written.
+   *
+   * `deleted_at` is deliberately untouched: §6.5 owns deletion and restoration, and
+   * archiving a trashed mail must not quietly rescue it. A database failure surfaces as
+   * `DATABASE_ERROR` because §8 routes that code to the dialog the renderer's rollback
+   * names.
+   */
+  setFlags(input: SetFlagsInput): void
   /**
    * The ids a normal watermark pass may stop on.
    *
@@ -253,6 +289,23 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
     `UPDATE received_emails
         SET html_body = ?
       WHERE resend_email_id = ? AND sync_status = 'complete'`,
+  )
+
+  /**
+   * `setFlags`'s existence check, then its write.
+   *
+   * `COALESCE(:flag, column)` is the whole partial-update rule: a `null` parameter means
+   * "the caller did not name this flag", and substituting the column's own value makes the
+   * statement a no-op for it. Written as SQL rather than built by string concatenation
+   * because the alternative has four code paths (one per combination of named flags) and
+   * only one of them would be covered by a test.
+   */
+  const setFlagsStatement = database.prepare(
+    `UPDATE received_emails
+        SET is_read = COALESCE(:isRead, is_read),
+            is_starred = COALESCE(:isStarred, is_starred),
+            is_archived = COALESCE(:isArchived, is_archived)
+      WHERE id = :id`,
   )
 
   function writeRecipients(
@@ -494,6 +547,47 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
         .prepare("SELECT resend_email_id FROM received_emails WHERE sync_status IN ('complete','partial')")
         .all() as { resend_email_id: string }[]
       return new Set(rows.map((row) => row.resend_email_id))
+    },
+
+    setFlags(input) {
+      if (input.isRead === undefined && input.isStarred === undefined && input.isArchived === undefined) {
+        // An argument problem, so §8's `INVALID_ARGUMENT` is the right code: the caller sent a
+        // request with nothing in it.
+        throw new AppErrorException('INVALID_ARGUMENT', 'setFlags needs at least one flag to change')
+      }
+
+      try {
+        const result = setFlagsStatement.run({
+          id: input.id,
+          // `null`, not `undefined`: better-sqlite3 refuses an undefined named parameter,
+          // and `null` is exactly what `COALESCE` treats as "leave it".
+          isRead: input.isRead === undefined ? null : input.isRead ? 1 : 0,
+          isStarred: input.isStarred === undefined ? null : input.isStarred ? 1 : 0,
+          isArchived: input.isArchived === undefined ? null : input.isArchived ? 1 : 0,
+        })
+        if (result.changes === 0) {
+          // A missing row is *not* an argument error: the id was well-formed, the caller's list
+          // was simply stale (a poll removed the row, or another window trashed it). §8 scopes
+          // `INVALID_ARGUMENT` to "IPC 入参未通过 Zod", so reusing it here would send the
+          // renderer down the "your input was wrong" copy for a request that was fine.
+          //
+          // `RECEIVE_FAILED` is the closest honest code: §8 renders it as "这封信的内容没同步
+          // 下来，可以重试", which is exactly the situation — the mail is not in the archive, so
+          // reading or flagging it can be retried once a sync brings it in.
+          throw new AppErrorException('RECEIVE_FAILED', `Mail not in the archive: ${input.id}`)
+        }
+      } catch (error) {
+        if (error instanceof AppErrorException) throw error
+        // §8 maps `DATABASE_ERROR` to a dialog with the log path, and the renderer's
+        // rollback reports that code. Anything else would roll back without saying why.
+        //
+        // The message is deliberately generic. `setFlags` has no logger of its own, but the
+        // IPC router logs every handler failure with the thrown error attached, so the
+        // SQLite detail lands in `logs/application.log` — where §8's copy already points —
+        // and never in the renderer, which is the one place it would be both useless and
+        // out of place.
+        throw new AppErrorException('DATABASE_ERROR', 'Could not update the mail flags')
+      }
     },
   }
 }

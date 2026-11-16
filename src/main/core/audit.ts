@@ -28,6 +28,19 @@ export type AuditAction =
    * worth knowing as "it stored it", and `result: 'failed'` is the column for it.
    */
   | 'attachment.download'
+  /**
+   * A read / starred / archived flag write (B-12).
+   *
+   * §7.9's rule is "所有写操作落 audit_logs", and this is a user-initiated write to the archive —
+   * the same category as the credential, domain and attachment writes above. It was missing on
+   * the first pass of ticket 09 and the review caught it: the rule is stated as an invariant
+   * ("违反任意一条即为缺陷"), not as a per-feature checklist.
+   *
+   * One action for all three flags rather than three actions: they arrive through one channel
+   * and one statement, and splitting them would let a reader conclude a star was unaudited
+   * because the row says `mail.setFlags`.
+   */
+  | 'mail.setFlags'
 
 export interface AuditEntry {
   action: AuditAction
