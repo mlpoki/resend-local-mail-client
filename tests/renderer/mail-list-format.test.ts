@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ADDRESS_CHIP_LIMIT,
   FOLDER_TABS,
+  isTypingTarget,
   isUnread,
+  moveFocus,
   receivedLabel,
   senderLabel,
   syncBadge,
+  visibleChips,
 } from '../../src/renderer/components/mail-list-format'
 import { MAIL_FOLDERS } from '../../src/shared/schemas/mail'
 
@@ -121,5 +125,118 @@ describe('folder tabs', () => {
     // A tab naming a fifth folder would be refused by `mailListInput` at the router, so the
     // chip would appear clickable and answer INVALID_ARGUMENT.
     expect([...FOLDER_TABS.map((tab) => tab.folder)].sort()).toEqual([...MAIL_FOLDERS].sort())
+  })
+})
+
+describe('keyboard movement', () => {
+  it('moves down one row at a time', () => {
+    expect(moveFocus(0, 'down', 5)).toEqual({ index: 1, loadMore: false })
+    expect(moveFocus(3, 'down', 5)).toEqual({ index: 4, loadMore: false })
+  })
+
+  it('moves up one row at a time', () => {
+    expect(moveFocus(4, 'up', 5)).toEqual({ index: 3, loadMore: false })
+  })
+
+  it('stops at the top instead of wrapping to the bottom', () => {
+    // Wrapping would read as a jump into unrelated mail; every mail client stops here.
+    expect(moveFocus(0, 'up', 5)).toEqual({ index: 0, loadMore: false })
+  })
+
+  it('asks for the next page at the bottom instead of stopping', () => {
+    // The list is paged, so "nothing below" almost always means "not loaded yet". Keeping the
+    // cursor put means the next `down` continues into the new rows rather than skipping them.
+    expect(moveFocus(4, 'down', 5)).toEqual({ index: 4, loadMore: true })
+  })
+
+  it('starts at the newest row when nothing is selected', () => {
+    // A reader who tabs into the list and presses ↓ wants the newest mail, not the oldest.
+    expect(moveFocus(null, 'down', 5)).toEqual({ index: 4, loadMore: false })
+    expect(moveFocus(null, 'up', 5)).toEqual({ index: 0, loadMore: false })
+  })
+
+  it('does nothing on an empty list', () => {
+    expect(moveFocus(null, 'down', 0)).toEqual({ index: null, loadMore: false })
+    expect(moveFocus(0, 'up', 0)).toEqual({ index: null, loadMore: false })
+  })
+})
+
+describe('typing target', () => {
+  /**
+   * The guard that decides whether an arrow key belongs to the list or to a text field.
+   *
+   * It lives here rather than inline in the component so the selector can be exercised without a
+   * DOM, and because getting it wrong is invisible until someone tries to move the caret in the
+   * search box — which, on 2026-11-17, the first e2e draft did not actually test (it dispatched
+   * from a row instead of the input, so it asserted the opposite of what it claimed).
+   */
+  it('yields to inputs, textareas and contenteditable, and to nothing else', () => {
+    expect(isTypingTarget({ tagName: 'INPUT', isContentEditable: false, closest: () => ({}) })).toBe(true)
+    expect(isTypingTarget({ tagName: 'TEXTAREA', isContentEditable: false, closest: () => ({}) })).toBe(true)
+    expect(isTypingTarget({ tagName: 'DIV', isContentEditable: true, closest: () => ({}) })).toBe(true)
+    // A row button is not a typing target: that is the case navigation exists for.
+    expect(isTypingTarget({ tagName: 'BUTTON', isContentEditable: false, closest: () => null })).toBe(false)
+  })
+})
+
+describe('address chip collapsing', () => {
+  function chips(count: number) {
+    return Array.from({ length: count }, (_unused, index) => ({ address: `a${String(index)}@x.test` }))
+  }
+
+  it('shows everything when the list is short', () => {
+    const slice = visibleChips(chips(3), null, false)
+
+    expect(slice.shown).toHaveLength(3)
+    expect(slice.hidden).toBe(0)
+    // No toggle when there is nothing to reveal: a control that does nothing is worse than none.
+    expect(slice.toggleLabel).toBeNull()
+  })
+
+  it('collapses past the limit and counts what is hidden', () => {
+    // 24 chips is what the real account held on 2026-11-17, before the first mail was visible.
+    const slice = visibleChips(chips(24), null, false)
+
+    expect(slice.shown).toHaveLength(ADDRESS_CHIP_LIMIT)
+    expect(slice.hidden).toBe(24 - ADDRESS_CHIP_LIMIT)
+    expect(slice.toggleLabel).toBe(`还有 ${String(24 - ADDRESS_CHIP_LIMIT)} 个地址`)
+  })
+
+  it('shows everything once expanded', () => {
+    const slice = visibleChips(chips(24), null, true)
+
+    expect(slice.shown).toHaveLength(24)
+    expect(slice.hidden).toBe(0)
+  })
+
+  it('pulls the active chip into view when it would be hidden', () => {
+    // Otherwise the applied filter is invisible, and clearing it means expanding first.
+    const all = chips(24)
+    const target = all[20]
+    if (target === undefined) throw new Error('fixture is too short')
+
+    const slice = visibleChips(all, target.address, false)
+
+    expect(slice.shown.some((chip) => chip.address === target.address)).toBe(true)
+    expect(slice.hidden).toBe(24 - ADDRESS_CHIP_LIMIT - 1)
+  })
+
+  it('does not duplicate the active chip when it is already visible', () => {
+    const all = chips(24)
+    const first = all[0]
+    if (first === undefined) throw new Error('fixture is too short')
+
+    const slice = visibleChips(all, first.address, false)
+
+    expect(slice.shown).toHaveLength(ADDRESS_CHIP_LIMIT)
+    expect(slice.shown.filter((chip) => chip.address === first.address)).toHaveLength(1)
+  })
+
+  it('does not treat the limit as exclusive', () => {
+    // Exactly the limit must not offer a toggle: `hidden` would be 0 and the label would lie.
+    const slice = visibleChips(chips(ADDRESS_CHIP_LIMIT), null, false)
+
+    expect(slice.hidden).toBe(0)
+    expect(slice.toggleLabel).toBeNull()
   })
 })

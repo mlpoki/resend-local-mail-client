@@ -91,6 +91,13 @@ function filterInput(): { folder: MailFolder; address?: string; query?: string }
  * `nextCursor` is cleared on entry so a filter change cannot resume at a position minted for
  * the previous view — the main process refuses such a cursor with `INVALID_ARGUMENT`, so
  * carrying it across would show the user an error instead of their mail.
+ *
+ * **The address chips are re-read in the same call.** They are a second view of the same
+ * archive, and refreshing them on a different signal lets the two disagree: measured 2026-11-17,
+ * a mail whose recipients were rewritten by a re-sync kept the row count identical, so the
+ * count-keyed refresh never fired and the chips sat one behind `address.list` indefinitely.
+ * Tying them to the page read means "the list is current" and "the chips are current" are the
+ * same statement.
  */
 async function refresh(): Promise<void> {
   if (!window.api) {
@@ -113,6 +120,10 @@ async function refresh(): Promise<void> {
   } finally {
     loading.value = false
   }
+
+  // Independent of the page's success: a failed page read still leaves the chip list worth
+  // refreshing, and a failed chip read must not blank a good page.
+  await refreshAddresses()
 }
 
 /** Appends the next page. A no-op before the first page, or when there is no next page. */
@@ -274,6 +285,86 @@ function setQuery(next: string): void {
   query.value = next
 }
 
+/** What a bulk mark did, so the button can report a partial result honestly. */
+export interface BulkOutcome {
+  ok: boolean
+  /** Rows whose write succeeded. */
+  marked: number
+  /** Rows whose write failed and were rolled back. */
+  failed: number
+}
+
+/**
+ * Marks every unread row *on screen* read (B-12's batch case).
+ *
+ * "On screen", not "everything matching the filter": a page is what the user can see, and
+ * marking 10 000 unseen mails because a header button was clicked would be a destructive-looking
+ * surprise with no undo. `total` may exceed the loaded rows, and that is the right boundary.
+ *
+ * ## Why this does not reuse `writeFlag`
+ *
+ * A partial failure has a different right answer here. For one row, any failure rolls it back —
+ * there is nothing else to preserve. For a page, rolling everything back because one write
+ * failed would *un-read* mail the archive really did mark, so the page would disagree with the
+ * database until a reload. Instead each row is written independently, successes stay, failures
+ * revert, and the outcome says how many of each.
+ *
+ * Rows are written one at a time rather than in parallel: each `mail.setFlags` is a separate
+ * audited write on one connection, and firing 50 at once would contend on the same writer for
+ * no gain.
+ */
+async function markPageRead(): Promise<BulkOutcome> {
+  if (!window.api) return { ok: false, marked: 0, failed: 0 }
+
+  const targets = rows.value.filter((row) => !row.isRead)
+  if (targets.length === 0) return { ok: true, marked: 0, failed: 0 }
+
+  actionError.value = null
+  let marked = 0
+  let failed = 0
+  let firstFailure: unknown = null
+
+  for (const target of targets) {
+    const index = rows.value.findIndex((row) => row.id === target.id)
+    if (index === -1) continue
+
+    const previous = rows.value[index]
+    if (previous === undefined) continue
+
+    // Optimistic per row, so the list fills in as the writes land rather than after all of them.
+    const optimistic = [...rows.value]
+    optimistic[index] = { ...previous, isRead: true }
+    rows.value = optimistic
+    unreadTotal.value = Math.max(0, unreadTotal.value - 1)
+
+    try {
+      await callIpc<unknown>(() => bridge().mail.setFlags({ id: target.id, isRead: true }))
+      marked += 1
+    } catch (failure) {
+      failed += 1
+      if (firstFailure === null) firstFailure = failure
+
+      // Roll back this row only, and restore its unread weight with it.
+      const current = rows.value.findIndex((row) => row.id === target.id)
+      if (current !== -1) {
+        const restored = [...rows.value]
+        restored[current] = previous
+        rows.value = restored
+        if (!previous.isRead) unreadTotal.value += 1
+      }
+    }
+  }
+
+  if (failed > 0) {
+    actionError.value =
+      firstFailure instanceof IpcFailure
+        ? describeCode(firstFailure.code)
+        : describeFailure(firstFailure)
+  }
+
+  return { ok: failed === 0, marked, failed }
+}
+
 function toError(failure: unknown): { code: AppErrorCode; message: string } {
   if (failure instanceof IpcFailure) return { code: failure.code, message: failure.message }
   return {
@@ -305,6 +396,7 @@ export interface MailState {
   setRead(id: string, isRead: boolean): Promise<FlagOutcome>
   setStarred(id: string, isStarred: boolean): Promise<FlagOutcome>
   setArchived(id: string, isArchived: boolean): Promise<FlagOutcome>
+  markPageRead(): Promise<BulkOutcome>
 }
 
 const state: MailState = {
@@ -330,6 +422,7 @@ const state: MailState = {
   setRead,
   setStarred,
   setArchived,
+  markPageRead,
 }
 
 export function useMail(): MailState {

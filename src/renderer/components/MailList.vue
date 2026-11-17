@@ -1,6 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { FOLDER_TABS, isUnread, receivedLabel, senderLabel, syncBadge } from './mail-list-format'
+import {
+  ADDRESS_CHIP_LIMIT as addressChipLimit,
+  FOLDER_TABS,
+  isTypingTarget,
+  isUnread,
+  moveFocus,
+  receivedLabel,
+  senderLabel,
+  syncBadge,
+  visibleChips,
+} from './mail-list-format'
 import { useMail, type AddressEntry, type MailRow } from '../stores/mail'
 import { useSync } from '../stores/sync'
 import type { MailFolder } from '../../shared/schemas/mail'
@@ -59,8 +69,8 @@ watch(
 )
 
 onMounted(() => {
+  // One call: `refresh()` re-reads the chips too, so doing both here would double the read.
   void store.refresh()
-  void store.refreshAddresses()
 })
 
 /**
@@ -77,6 +87,13 @@ onMounted(() => {
  *
  * `total` is the filter's count and `mailCount` is the archive's, so they are compared rather
  * than equated — a filter that hides rows must not look like a stale page.
+ *
+ * **The address list is refreshed off the *page* read, not off this count.** It used to be
+ * refreshed here too, keyed on `mailCount`, which does not change when an existing mail gains an
+ * address (the sync runner rewrites a row's recipients on re-fetch, and the row count stays the
+ * same). Measured 2026-11-17: `address.list` answered 24 while the chips rendered 23, steadily,
+ * through every poll — the chips had simply never been told. `refresh()` re-reads both, so the
+ * two facts cannot drift apart.
  */
 watch(
   () => sync.report.value?.mailCount ?? null,
@@ -84,7 +101,6 @@ watch(
     if (count === null) return
     if (count === store.rows.value.length && !store.hasMore.value) return
     void store.refresh()
-    void store.refreshAddresses()
   },
 )
 
@@ -143,17 +159,160 @@ async function toggleArchive(row: MailRow, event: Event): Promise<void> {
 }
 
 const showingEmpty = computed(() => store.loaded.value && store.rows.value.length === 0)
+
+/**
+ * How many unread rows are on screen right now.
+ *
+ * Drives both the batch button's visibility and its label, so the button never says "mark 3
+ * read" over a page whose three unread mails were just marked read by a click.
+ */
+const unreadOnScreen = computed(() => store.rows.value.filter((row) => !row.isRead).length)
+
+/** Marks the visible page read through the store, which owns the partial-failure rules. */
+async function markPageRead(): Promise<void> {
+  await store.markPageRead()
+}
+
+/** The chip limit, exposed so the template can decide when to offer "收起". */
+const ADDRESS_CHIP_LIMIT = addressChipLimit
+
+
+/**
+ * Which row the keyboard cursor is on, as an index into `store.rows`.
+ *
+ * An index rather than an id because the cursor is positional: when the list reloads after a
+ * filter change the rows are different, and an id would either vanish or point at a row that
+ * has moved. The watcher below resets it whenever the row set changes, so it never addresses a
+ * row that is no longer there.
+ */
+const focusedIndex = ref<number | null>(null)
+
+/**
+ * The row that currently holds DOM focus, read straight from the document.
+ *
+ * **This exists because `focusedIndex` alone is not reliable at keydown time.** Setting focus
+ * fires a `focus` event, but the handler that turns it into `focusedIndex` runs *after* the
+ * current task — so a reader who clicks a row and immediately presses ↓ would have the key seen
+ * with `focusedIndex === null`, and `moveFocus` would jump to the newest row instead of the next
+ * one. Measured 2026-11-17: ArrowDown from row 0 landed on row 35 of 36.
+ *
+ * Reading the DOM is synchronous and cannot be stale, so it is the primary answer and
+ * `focusedIndex` is the fallback for the case where focus sits on a row's *child* button (star,
+ * archive) and we still want that row.
+ */
+function currentRowIndex(): number | null {
+  const active = document.activeElement
+  if (active instanceof Element) {
+    const row = active.closest('[data-row-index]')
+    if (row instanceof HTMLElement) {
+      const parsed = Number.parseInt(row.dataset['rowIndex'] ?? '', 10)
+      if (Number.isInteger(parsed) && parsed >= 0) return parsed
+    }
+  }
+  return focusedIndex.value
+}
+
+/**
+ * Chip collapsing (B-09).
+ *
+ * The store holds the whole list; how much of it to draw is the pane's business, so the flag
+ * lives here. It resets whenever the address list itself changes, because a stale "expanded"
+ * on a shorter list would be a toggle that reveals nothing.
+ */
+const chipsExpanded = ref(false)
+const chipSlice = computed(() =>
+  visibleChips(store.addresses.value, store.address.value, chipsExpanded.value),
+)
+
+/**
+ * Keeps the cursor valid across a reload.
+ *
+ * Clamping rather than clearing: after `loadMore` the same index is still the same row, and
+ * after a filter change landing on a nearby row beats losing the cursor entirely.
+ */
+watch(
+  () => store.rows.value.length,
+  (length) => {
+    if (focusedIndex.value === null) return
+    if (length === 0) focusedIndex.value = null
+    else if (focusedIndex.value > length - 1) focusedIndex.value = length - 1
+  },
+)
+
+/**
+ * Arrow-key navigation over the rows.
+ *
+ * Handled on the list container rather than per row so the handler survives rows being
+ * replaced by a reload, and so it can see the whole set when deciding whether to page.
+ *
+ * Three keys, and `Enter` is deliberately absent: the row's own button already handles it, and
+ * a second handler would open the mail twice.
+ */
+function onListKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+
+  // Let the browser keep the arrows when a text field has focus, or the search box would become
+  // unusable for moving the caret. The predicate is tested on its own (`isTypingTarget`).
+  const target = event.target
+  if (target instanceof Element) {
+    if (
+      isTypingTarget({
+        tagName: target.tagName,
+        isContentEditable: (target as HTMLElement).isContentEditable === true,
+        closest: (selector) => target.closest(selector),
+      })
+    ) {
+      return
+    }
+  }
+
+  event.preventDefault()
+
+  const move = moveFocus(currentRowIndex(), event.key === 'ArrowDown' ? 'down' : 'up', store.rows.value.length)
+  if (move.index === null) return
+
+  focusedIndex.value = move.index
+  focusRow(move.index)
+  if (move.loadMore) void store.loadMore()
+}
+
+/** Moves real DOM focus to a row's main button, so Tab continues from there. */
+function focusRow(index: number): void {
+  const node = document.querySelector<HTMLElement>(`[data-row-index="${String(index)}"] .row-main`)
+  node?.focus()
+}
+
+/** The keyboard cursor follows a row the user clicks, so the two never disagree. */
+function onRowFocus(index: number): void {
+  focusedIndex.value = index
+}
+
 </script>
 
 <template>
   <section class="list-pane" aria-labelledby="mail-list-title">
     <header class="head">
       <h2 id="mail-list-title">邮件</h2>
-      <span class="counts" data-testid="mail-counts">
-        <template v-if="store.loaded.value">{{ store.total.value }} 封</template>
-        <template v-if="store.unreadTotal.value > 0">
-          · <span class="unread-count" data-testid="unread-count">{{ store.unreadTotal.value }} 未读</span>
-        </template>
+      <span class="head-actions">
+        <span class="counts" data-testid="mail-counts">
+          <template v-if="store.loaded.value">{{ store.total.value }} 封</template>
+          <template v-if="store.unreadTotal.value > 0">
+            · <span class="unread-count" data-testid="unread-count">{{ store.unreadTotal.value }} 未读</span>
+          </template>
+        </span>
+        <!--
+          Batch read is scoped to what is on screen, not to the filter: marking 10 000 unseen
+          mails because a header button was clicked would be a surprise with no undo.
+        -->
+        <button
+          v-if="unreadOnScreen > 0"
+          type="button"
+          class="link"
+          data-testid="mail-mark-page-read"
+          @click="markPageRead"
+        >
+          把本页 {{ unreadOnScreen }} 封标为已读
+        </button>
       </span>
     </header>
 
@@ -172,10 +331,11 @@ const showingEmpty = computed(() => store.loaded.value && store.rows.value.lengt
     </nav>
 
     <!-- Address chips: B-09's entry point. The count comes from the archive, not from the
-         current page, so a chip never under-reports. -->
+         current page, so a chip never under-reports. Collapsed past `ADDRESS_CHIP_LIMIT`
+         because a catch-all archive grows one chip per prefix that ever received mail. -->
     <div v-if="store.addresses.value.length > 0" class="chips" data-testid="address-chips">
       <button
-        v-for="entry in store.addresses.value"
+        v-for="entry in chipSlice.shown"
         :key="entry.address"
         type="button"
         class="chip"
@@ -185,6 +345,24 @@ const showingEmpty = computed(() => store.loaded.value && store.rows.value.lengt
       >
         <span class="chip-address">{{ entry.address }}</span>
         <span class="chip-count">{{ entry.count }}</span>
+      </button>
+      <button
+        v-if="chipSlice.toggleLabel !== null"
+        type="button"
+        class="chip toggle"
+        data-testid="address-chips-toggle"
+        @click="chipsExpanded = true"
+      >
+        {{ chipSlice.toggleLabel }}
+      </button>
+      <button
+        v-else-if="chipsExpanded && store.addresses.value.length > ADDRESS_CHIP_LIMIT"
+        type="button"
+        class="chip toggle"
+        data-testid="address-chips-collapse"
+        @click="chipsExpanded = false"
+      >
+        收起
       </button>
       <button
         v-if="store.address.value !== null"
@@ -221,16 +399,30 @@ const showingEmpty = computed(() => store.loaded.value && store.rows.value.lengt
       列表没能刷新（{{ store.error.value.code }}），下面是上次读到的内容。
     </p>
 
-    <ol v-if="store.rows.value.length > 0" class="rows" data-testid="mail-rows">
+    <!--
+      Arrow keys are handled on the container so the handler survives a reload replacing every
+      row, and so it can see the whole set when deciding whether to page. `tabindex="-1"` on the
+      container itself is not needed: the rows' own buttons are focusable, and the filter chips
+      keep their normal Tab order.
+    -->
+    <ol
+      v-if="store.rows.value.length > 0"
+      class="rows"
+      data-testid="mail-rows"
+      aria-label="邮件列表，用方向键移动"
+      @keydown="onListKeydown"
+    >
       <li
-        v-for="row in store.rows.value"
+        v-for="(row, index) in store.rows.value"
         :key="row.id"
         class="row"
         :data-unread="isUnread(row)"
         :data-id="row.id"
+        :data-focused="focusedIndex === index"
+        :data-row-index="index"
         data-testid="mail-row"
       >
-        <button type="button" class="row-main" @click="open(row)">
+        <button type="button" class="row-main" @click="open(row)" @focus="onRowFocus(index)">
           <span class="row-from">{{ senderLabel(row.from) }}</span>
           <span class="row-subject">{{ row.subject }}</span>
           <span class="row-snippet">{{ row.snippet }}</span>
@@ -375,6 +567,47 @@ h2 {
 
 .chip.clear {
   border-style: dashed;
+}
+
+/* The reveal/collapse control reads as a chip so it sits in the same row, but it is about the
+   chips rather than one of them: dashed to say "not a filter". */
+.chip.toggle {
+  border-style: dashed;
+  color: #4c7ce0;
+}
+
+.head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.link {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: #4c7ce0;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+/* Keyboard focus has to be visible on the row itself: the button inside is the focus target,
+   and without this the arrow keys move focus invisibly. */
+.row-main:focus-visible {
+  outline: 2px solid #4c7ce0;
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+
+/* The cursor row is also tinted, so "where the arrows will go" is readable even when the
+   focus ring is on a child element. */
+.row[data-focused='true'] {
+  background: #f4f8ff;
 }
 
 .search {

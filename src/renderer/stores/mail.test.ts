@@ -455,6 +455,73 @@ describe('optimistic flags', () => {
   })
 })
 
+describe('marking a page read', () => {
+  it('marks every unread row on screen and drops the unread count by that many', async () => {
+    const fake = fakeApi({
+      list: vi.fn(async () =>
+        page([
+          row({ id: 'm0', isRead: false }),
+          row({ id: 'm1', isRead: false }),
+          row({ id: 'm2', isRead: true }),
+        ]),
+      ),
+    })
+    const { useMail } = await loadStore(fake.api)
+    const store = useMail()
+    await store.refresh()
+    expect(store.unreadTotal.value).toBe(2)
+
+    const outcome = await store.markPageRead()
+
+    expect(outcome).toEqual({ ok: true, marked: 2, failed: 0 })
+    expect(store.rows.value.every((entry) => entry.isRead)).toBe(true)
+    expect(store.unreadTotal.value).toBe(0)
+    // One write per row, and none for the row that was already read.
+    expect(fake.setFlags).toHaveBeenCalledTimes(2)
+    expect(fake.setFlags).toHaveBeenCalledWith({ id: 'm0', isRead: true })
+    expect(fake.setFlags).toHaveBeenCalledWith({ id: 'm1', isRead: true })
+  })
+
+  it('does nothing when the page is already all read', async () => {
+    const fake = fakeApi({ list: vi.fn(async () => page([row({ id: 'm0', isRead: true })])) })
+    const { useMail } = await loadStore(fake.api)
+    const store = useMail()
+    await store.refresh()
+
+    const outcome = await store.markPageRead()
+
+    // No writes at all: a no-op should not look like activity, and each write is audited.
+    expect(outcome).toEqual({ ok: true, marked: 0, failed: 0 })
+    expect(fake.setFlags).not.toHaveBeenCalled()
+  })
+
+  it('keeps the rows that succeeded when one write fails', async () => {
+    // A page is many writes, so a partial failure is the realistic outcome. Rolling the whole
+    // page back would un-read mail that really was marked, which is worse than a half-applied
+    // result the user can see.
+    const fake = fakeApi({
+      list: vi.fn(async () =>
+        page([row({ id: 'm0', isRead: false }), row({ id: 'm1', isRead: false })]),
+      ),
+      setFlags: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: true as const, data: undefined })
+        .mockResolvedValueOnce(failure('DATABASE_ERROR')),
+    })
+    const { useMail } = await loadStore(fake.api)
+    const store = useMail()
+    await store.refresh()
+
+    const outcome = await store.markPageRead()
+
+    expect(outcome).toMatchObject({ ok: false, marked: 1, failed: 1 })
+    expect(store.rows.value.find((entry) => entry.id === 'm0')?.isRead).toBe(true)
+    // The failed one is back to unread, so the list agrees with the archive.
+    expect(store.rows.value.find((entry) => entry.id === 'm1')?.isRead).toBe(false)
+    expect(store.actionError.value).toContain('logs')
+  })
+})
+
 describe('address chips', () => {
   it('loads the address list and keeps the last one on failure', async () => {
     const fake = fakeApi({
@@ -488,6 +555,49 @@ describe('address chips', () => {
     expect(store.address.value).toBeNull()
     await store.refresh()
     expect(fake.list).toHaveBeenLastCalledWith({ folder: 'inbox' })
+  })
+
+  it('re-reads the chips as part of a page refresh', async () => {
+    // The drift the review round found on 2026-11-17: chips were refreshed on a *different*
+    // signal (the archive's row count) than the page. A re-sync that rewrites a mail's
+    // recipients leaves the row count identical, so the chips could sit one behind
+    // `address.list` indefinitely. Tying them to the page read makes "the list is current" and
+    // "the chips are current" the same statement.
+    const fake = fakeApi({
+      list: vi.fn(async () => page([row()])),
+      addresses: vi.fn(async () => ({
+        ok: true as const,
+        data: [{ address: 'a@inbox.test', count: 1, lastReceivedAt: '2026-11-16T12:00:00.000Z' }],
+      })),
+    })
+    const { useMail } = await loadStore(fake.api)
+    const store = useMail()
+
+    await store.refresh()
+
+    expect(fake.addresses).toHaveBeenCalledTimes(1)
+    expect(store.addresses.value).toHaveLength(1)
+  })
+
+  it('keeps the page when the chip read fails, and the chips when the page read fails', async () => {
+    // The two reads are independent: neither blanking the other is what stops a transient
+    // failure from looking like data loss.
+    const fake = fakeApi({
+      list: vi.fn(async () => failure('DATABASE_ERROR')),
+      addresses: vi.fn(async () => ({
+        ok: true as const,
+        data: [{ address: 'a@inbox.test', count: 1, lastReceivedAt: null }],
+      })),
+    })
+    const { useMail } = await loadStore(fake.api)
+    const store = useMail()
+
+    await store.refresh()
+
+    expect(store.error.value?.code).toBe('DATABASE_ERROR')
+    // The chips still landed, because that read succeeded.
+    expect(store.addresses.value).toHaveLength(1)
+    expect(store.rows.value).toEqual([])
   })
 })
 

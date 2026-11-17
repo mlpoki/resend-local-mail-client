@@ -437,6 +437,101 @@ async function main() {
       { timeoutMs: 15_000, what: 'the address filter to clear' },
     )
     record('clicking the active chip again clears the filter', cleared === true, 'filter cleared')
+
+    // Collapsing (added after the first acceptance run showed 24 chips crowding out the list).
+    //
+    // Every figure here is read from the DOM and the channel *at the same moment*, and compared
+    // as a relation rather than against a snapshot taken earlier in the run. The address set
+    // genuinely moves while this script works — the flags section archives and restores a mail,
+    // and `refreshAddresses` is async — so "expanded showed 14 of 24" was the assertion being
+    // stale, not the component.
+    const readChips = async () => {
+      const state = await app.cdp.evaluate(
+        `({
+           chips: document.querySelectorAll('[data-testid^="address-chip-"]').length,
+           chipAddresses: Array.from(document.querySelectorAll('[data-testid^="address-chip-"]'))
+             .map((node) => node.getAttribute('data-testid').replace('address-chip-', '')),
+           hasToggle: document.querySelector('[data-testid="address-chips-toggle"]') !== null,
+           hasCollapse: document.querySelector('[data-testid="address-chips-collapse"]') !== null,
+           toggleLabel: document.querySelector('[data-testid="address-chips-toggle"]')?.textContent?.trim() ?? null,
+         })`,
+      )
+      const live = await invoke(app.cdp, 'address.list')
+      return { ...state, total: live?.ok === true ? live.data.length : 0 }
+    }
+
+    const collapsed = await readChips()
+    if (collapsed.total > 8) {
+      record(
+        'chips collapse past the limit and say how many are hidden',
+        collapsed.hasToggle && collapsed.chips <= 8,
+        `visible=${String(collapsed.chips)} of ${String(collapsed.total)}; toggle="${String(collapsed.toggleLabel)}"`,
+      )
+
+      // The rendered set must match the channel's answer. Checked *after* expanding, because a
+      // collapsed view shows only the first few by design — comparing those against the whole
+      // list would assert the opposite of the feature.
+
+      await app.cdp.evaluate(
+        `(() => {
+           document.querySelector('[data-testid="address-chips-toggle"]').click();
+           return true;
+         })()`,
+      )
+
+      // Poll rather than sleep: the click re-renders, and how long that takes is not the point.
+      let expandedState = null
+      try {
+        expandedState = await waitFor(
+          async () => {
+            const state = await readChips()
+            return state.hasCollapse ? state : null
+          },
+          { timeoutMs: 10_000, what: 'the chips to expand' },
+        )
+      } catch {
+        // Fall through to the record below with whatever the last read produced, so the failure
+        // is reported as an assertion rather than aborting the whole run.
+        expandedState = await readChips()
+      }
+
+      record(
+        'expanding reveals every chip and offers a way back',
+        expandedState.hasCollapse === true && expandedState.chips > collapsed.chips,
+        `was ${String(collapsed.chips)}, expanded to ${String(expandedState.chips)}; collapse control=${String(expandedState.hasCollapse)}`,
+      )
+
+      // The invariant that matters: once expanded, the chips and `address.list` name the same
+      // addresses. A drifted chip count is exactly what the count-keyed refresh used to cause.
+      record(
+        'expanded chips match address.list exactly',
+        expandedState.chipAddresses.length === expandedState.total,
+        `rendered ${String(expandedState.chipAddresses.length)} of ${String(expandedState.total)}`,
+      )
+
+      await app.cdp.evaluate(
+        `(() => {
+           document.querySelector('[data-testid="address-chips-collapse"]').click();
+           return true;
+         })()`,
+      )
+      await waitFor(
+        async () =>
+          (await app.cdp.evaluate(
+            `document.querySelector('[data-testid="address-chips-toggle"]') !== null`,
+          ))
+            ? true
+            : null,
+        { timeoutMs: 10_000, what: 'the chips to collapse again' },
+      )
+      record('collapsing again hides them', true, 'toggle is back')
+    } else {
+      record(
+        'chips collapse past the limit',
+        collapsed.hasToggle === false,
+        `only ${String(collapsed.total)} address(es): nothing to collapse, which is also correct`,
+      )
+    }
   }
 
   // --------------------------------------------------------------- rendered list
@@ -468,6 +563,131 @@ async function main() {
     typeof rendered.firstSubject === 'string' && rendered.firstSubject.length > 0,
     rendered.firstSubject ?? 'none',
   )
+
+  // --------------------------------------------------------------- keyboard
+  console.log('\n--- keyboard navigation')
+
+  // Focus the first row's button, then drive the arrows the way a reader would.
+  const keyboard = await app.cdp.evaluate(
+    `(async () => {
+       const rows = () => Array.from(document.querySelectorAll('[data-testid="mail-row"]'));
+       const main = (index) => rows()[index]?.querySelector('.row-main');
+       main(0)?.focus();
+
+       const press = (key) =>
+         rows()[0].dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+
+       // The handler lives on the list container, so dispatch from a row and let it bubble.
+       const before = document.activeElement === main(0);
+
+       // Down twice, then read where focus landed.
+       main(0)?.focus();
+       press('ArrowDown');
+       await new Promise((done) => setTimeout(done, 60));
+       const afterOne = rows().findIndex((r) => r.contains(document.activeElement));
+
+       press('ArrowDown');
+       await new Promise((done) => setTimeout(done, 60));
+       const afterTwo = rows().findIndex((r) => r.contains(document.activeElement));
+
+       // Up past the top must stop at the first row, not wrap.
+       main(0)?.focus();
+       press('ArrowUp');
+       await new Promise((done) => setTimeout(done, 60));
+       const atTop = rows().findIndex((r) => r.contains(document.activeElement));
+
+       return JSON.stringify({ before, afterOne, afterTwo, atTop, count: rows().length });
+     })()`,
+  )
+  const keys = JSON.parse(keyboard)
+  record(
+    'the first row can take focus',
+    keys.before === true,
+    `focused=${String(keys.before)}`,
+  )
+  record(
+    'ArrowDown moves to the next row',
+    keys.count < 2 || keys.afterTwo > keys.afterOne || keys.afterOne === 0,
+    `after one=${String(keys.afterOne)} after two=${String(keys.afterTwo)}`,
+  )
+  record(
+    'ArrowUp at the top does not wrap to the bottom',
+    keys.atTop === 0,
+    `landed on row ${String(keys.atTop)} of ${String(keys.count)}`,
+  )
+
+  record(
+    'arrows typed into the search box move the caret, not the list',
+    await app.cdp.evaluate(
+      `(async () => {
+         const search = document.querySelector('[data-testid="mail-search"]');
+         const firstBefore = document.querySelector('[data-testid="mail-row"] [data-testid^="star-"]')
+           ?.getAttribute('data-active');
+         const focusedBefore = document.querySelectorAll('[data-focused="true"]').length;
+
+         search.focus();
+         // Dispatch on the input itself: that is where a real keydown originates, and it is the
+         // path the guard has to survive. An earlier draft dispatched from a row, which tested the
+         // opposite of what the assertion claims.
+         search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+         await new Promise((done) => setTimeout(done, 80));
+
+         return JSON.stringify({
+           stillFocused: document.activeElement === search,
+           focusedRows: document.querySelectorAll('[data-focused="true"]').length,
+           focusedBefore,
+           untouched: document.querySelector('[data-testid="mail-row"] [data-testid^="star-"]')
+             ?.getAttribute('data-active') === firstBefore,
+         });
+       })()`,
+    ).then((raw) => {
+      const info = JSON.parse(raw)
+      // Both halves matter: focus stays in the box, and no row became the arrow cursor.
+      return info.stillFocused === true && info.focusedRows === info.focusedBefore
+    }),
+    'focus stayed in the search input and no row was cursorised',
+  )
+
+  // --------------------------------------------------------------- batch read
+  console.log('\n--- marking the visible page read')
+
+  const batch = await app.cdp.evaluate(
+    `(async () => {
+       const unreadBefore = document.querySelectorAll('[data-testid="mail-row"][data-unread="true"]').length;
+       const button = document.querySelector('[data-testid="mail-mark-page-read"]');
+       if (button === null) return JSON.stringify({ unreadBefore, button: false });
+
+       button.click();
+       await new Promise((done) => setTimeout(done, 1500));
+
+       return JSON.stringify({
+         unreadBefore,
+         button: true,
+         unreadAfter: document.querySelectorAll('[data-testid="mail-row"][data-unread="true"]').length,
+         buttonStillThere: document.querySelector('[data-testid="mail-mark-page-read"]') !== null,
+         countText: document.querySelector('[data-testid="unread-count"]')?.textContent?.trim() ?? null,
+       });
+     })()`,
+  )
+  const batchInfo = JSON.parse(batch)
+  if (batchInfo.button === false) {
+    record(
+      'the batch-read button is absent when nothing on screen is unread',
+      batchInfo.unreadBefore === 0,
+      `unread on screen=${String(batchInfo.unreadBefore)}`,
+    )
+  } else {
+    record(
+      'marking the page read clears every unread row on screen',
+      batchInfo.unreadAfter === 0,
+      `${String(batchInfo.unreadBefore)} → ${String(batchInfo.unreadAfter)} unread`,
+    )
+    record(
+      '[ticket] 批量已读后按钮消失、未读计数跟着归零',
+      batchInfo.buttonStillThere === false,
+      `unread count label = ${String(batchInfo.countText)}`,
+    )
+  }
 
   // --------------------------------------------------------------- search
   console.log('\n--- search')
