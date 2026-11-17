@@ -263,4 +263,41 @@ describe('snippets', () => {
     expect(snippet).not.toContain('\ufffd')
     expect([...snippet].every((ch) => ch !== '\ufffd')).toBe(true)
   })
+
+  it('shows the opening of a huge body, not a window around a deep match', () => {
+    // The deliberate trade recorded in `snippetOf`: the body is cut before it is examined, so a
+    // match past the scan limit cannot be centred on. Measured 2026-11-17, centring on it cost
+    // 65 ms per 50-row page at 100 KB bodies and 640 ms at 1 MB — the list would visibly hang.
+    const deep = `${'前缀'.repeat(5_000)}发票`
+    const snippet = snippetOf({ subject: 's', searchText: deep }, '发票')
+
+    // It is still a correct hit (the query found it) showing the opening of the mail.
+    expect(snippet).not.toContain('发票')
+    expect(snippet.startsWith('前缀')).toBe(true)
+    expect(snippet.endsWith('…')).toBe(true)
+  })
+
+  it('costs a bounded amount per row regardless of body size', () => {
+    // The rule the fix exists for, asserted as a ratio rather than an absolute time so it does
+    // not depend on the machine: a huge body must not cost proportionally more.
+    const small = '发票'.repeat(10)
+    const huge = '发票'.repeat(500_000)
+
+    const measure = (text: string): number => {
+      const started = performance.now()
+      for (let run = 0; run < 50; run += 1) snippetOf({ subject: 's', searchText: text }, '发票')
+      return performance.now() - started
+    }
+
+    // Warm up, then compare.
+    measure(small)
+    measure(huge)
+    const smallCost = Math.max(measure(small), 0.5)
+    const hugeCost = measure(huge)
+
+    // Generous bound: the point is "not proportional", and a tight one would flake on a busy
+    // machine. It still fails loudly if the truncation is removed — the untruncated version is
+    // thousands of times more work on the 50,000× longer body.
+    expect(hugeCost / smallCost).toBeLessThan(50)
+  })
 })

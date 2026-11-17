@@ -164,8 +164,17 @@ function buildClause(folder: MailFolder, address: string | null, query: string):
     // recipient rows, one mail), and a join would list it twice. The subquery also uses
     // `idx_recipients_address` as a covering index (probed 2026-11-16), which is why this
     // shape is both correct and cheap.
+    //
+    // **`kind = 'to'` is not decoration.** `address.list` groups only `to` rows (they hold
+    // `received_for`, the catch-all landing address — V-001 §2), so a chip exists exactly when
+    // a mail was *received at* that address. Without this term the filter accepted any address
+    // anywhere on the mail, which meant filtering by an address that had no chip could return
+    // rows — measured 2026-11-17: a mail cc'd to `cc-only@x.test` came back from
+    // `address: 'cc-only@x.test'` while the chip list did not contain it. A filter that reaches
+    // rows no chip can reach is a second, hidden way to query the archive.
     conditions.push(
-      'EXISTS (SELECT 1 FROM email_recipients r WHERE r.email_id = e.id AND r.address = :address)',
+      `EXISTS (SELECT 1 FROM email_recipients r
+                WHERE r.email_id = e.id AND r.address = :address AND r.kind = 'to')`,
     )
     params['address'] = address
   }

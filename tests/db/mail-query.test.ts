@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanupDatabases, freshDatabase } from './temporary-database'
 import { inspectableStatements, listMail, MAX_PAGE_SIZE } from '../../src/main/db/mail.query'
+import { listAddresses } from '../../src/main/db/addresses.repo'
 import { encodeCursor } from '../../src/main/db/cursor'
 import { AppErrorException } from '../../src/shared/errors'
 import type { MailDatabase } from '../../src/main/db'
@@ -251,6 +252,23 @@ describe('filter combinations', () => {
       'm6',
     ])
   })
+
+  it('does not filter by an address that only appears under cc', () => {
+    // The review round's finding, measured 2026-11-17: `address.list` groups only `kind='to'`
+    // rows (they hold `received_for`, the actual landing address), but the filter used to accept
+    // any kind. So `address: 'cc-only@…'` returned the mail while no chip existed for it — a
+    // filter that reaches rows no chip can reach is a hidden second way to query the archive.
+    const database = freshDatabase('mail-query-address-cc-only-')
+    seed(database)
+    database
+      .prepare("INSERT INTO email_recipients (email_id, address, kind) VALUES ('m1', 'cc-only@inbox.test', 'cc')")
+      .run()
+
+    expect(idsOf(listMail(database, { folder: 'inbox', address: 'cc-only@inbox.test' }))).toEqual([])
+    // And the address really is absent from the chip list, which is what made the mismatch
+    // invisible: no chip to click, but the filter still worked.
+    expect(listAddresses(database).map((entry) => entry.address)).not.toContain('cc-only@inbox.test')
+  })
 })
 
 describe('cursor paging', () => {
@@ -471,12 +489,27 @@ describe('query plans', () => {
     expect(detail).not.toContain('TEMP B-TREE')
   })
 
-  it('serves the address filter off idx_recipients_address', () => {
+  it('resolves the address filter through an index, never by scanning recipients', () => {
     const database = freshDatabase('mail-query-plan-address-')
     seed(database, 3)
     const { addressPage } = inspectableStatements(database)
 
-    expect(planOf(database, addressPage, planParams())).toContain('idx_recipients_address')
+    const detail = planOf(database, addressPage, planParams())
+
+    // B-07 names `idx_recipients_address` as the index this filter should use, and the assertion
+    // is about *the cost shape* rather than the index name, because the name is not the only
+    // honest answer.
+    //
+    // Measured 2026-11-17 after adding `kind = 'to'` to close a correctness gap: SQLite switched
+    // to the table's PRIMARY KEY `(email_id, address, kind)` — also covering, also indexed, and
+    // *faster* on a 20k archive (p95 0.19 ms vs 0.24 ms) because it is already positioned by
+    // `email_id` from the outer row and does not have to seek the address segment. Asserting the
+    // literal name would have failed on a better plan.
+    //
+    // What must not happen is the one thing both index choices rule out: a `SCAN r` over the
+    // recipients table for every row.
+    expect(detail).toMatch(/idx_recipients_address|sqlite_autoindex_email_recipients/)
+    expect(detail).not.toMatch(/SCAN r\b/)
   })
 
   it('notices when the keyset loses its index', () => {

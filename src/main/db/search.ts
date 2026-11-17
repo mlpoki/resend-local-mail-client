@@ -101,13 +101,29 @@ const TAG_SHAPED = /<\/?[a-zA-Z][^<>]*>|<!--[\s\S]*?-->/g
  *  3. **Fall back to the subject, then to the start of the body.** A subject-only match would
  *     otherwise render an empty snippet, which reads as a broken row; a body that does not
  *     contain the term at all proves nothing, so it shows its opening instead of a lie.
+ *
+ * ### Cost, and why the body is cut before it is examined
+ *
+ * Measured 2026-11-17: the untruncated version cost 0.55 ms per row on a 100 KB body and
+ * 6.1 ms on a 1 MB one, which is **65 ms and 640 ms for one 50-row page** — a list that would
+ * feel broken on exactly the mail a real archive holds most of (marketing mail, and anything
+ * derived from HTML). The three passes (`strip`, `collapse`, `indexOf`) each walk the whole
+ * string, and none of them needs to: the window is at most {@link SNIPPET_LENGTH} characters,
+ * so only a bounded prefix can ever be displayed.
+ *
+ * So the body is cut to {@link BODY_SCAN_LIMIT} code points **up front**, which makes the cost
+ * per row constant. That changes one visible case, and it is the deliberate trade: a match
+ * deeper in the body than the limit shows the *opening* of the mail instead of a window around
+ * the match. The row is still a correct hit — the query found it — and the opening of a mail
+ * is what a list row shows anyway. Bounded cost on every row beats a perfect window on the
+ * rare long one.
  */
 export function snippetOf(
   parts: { subject: string; searchText: string },
   query: string,
 ): string {
-  const body = compact(parts.searchText)
-  const subject = compact(parts.subject)
+  const body = compact(truncate(parts.searchText))
+  const subject = compact(truncate(parts.subject))
 
   // The match is what makes the row a *result*, so the window follows it — and the body
   // wins over the subject, because the body is the part the row is summarising.
@@ -117,9 +133,52 @@ export function snippetOf(
   const inSubject = query.length === 0 ? -1 : subject.indexOf(query)
   if (inSubject !== -1) return clamp(subject, inSubject, query.length)
 
-  // Neither contains it: the row is here for a folder or address filter. Show the opening
-  // of the body rather than an empty string, which would read as a broken row.
+  // Neither contains it: the row is here for a folder or address filter, or the match is past
+  // the scan limit. Show the opening of the body rather than an empty string, which would read
+  // as a broken row.
   return head(body)
+}
+
+/**
+ * The most of a body that is ever inspected, in code points.
+ *
+ * Generous against {@link SNIPPET_LENGTH} (120) because the caller also wants to find a match
+ * that sits a little past the visible window: 2000 characters is ~8 KB of CJK text, which
+ * covers the body of essentially every real mail while keeping one row's cost flat. Everything
+ * beyond it is cut before any of the three string passes run.
+ */
+const BODY_SCAN_LIMIT = 2_000
+
+/**
+ * The first {@link BODY_SCAN_LIMIT} code points, with no ellipsis (this is not display text).
+ *
+ * Two steps, and the order is the whole point. `Array.from(hugeString)` materialises **one array
+ * element per code point** before anything is sliced, so doing it first is still O(n) in both
+ * time and allocation — measured 2026-11-17, that left a 1 M-character body costing the same as
+ * the untruncated version and the ratio test read 1851×.
+ *
+ * `String.prototype.slice` copies a bounded prefix and nothing else, so it runs first. One
+ * character past the limit is kept deliberately: if the cut lands between the two halves of a
+ * surrogate pair, `Array.from` would yield a lone surrogate, so the boundary is trimmed instead
+ * of leaking a replacement character into the snippet.
+ */
+function truncate(raw: string): string {
+  // UTF-16 length is always >= the code-point count, so a string shorter than the limit cannot
+  // need cutting and the prefix copy can be skipped entirely.
+  if (raw.length <= BODY_SCAN_LIMIT) return raw
+
+  // At most two UTF-16 units per code point, so this slice certainly contains the limit.
+  const prefix = raw.slice(0, BODY_SCAN_LIMIT + 1)
+  const characters = Array.from(prefix)
+  const cut = characters.slice(0, BODY_SCAN_LIMIT)
+  const last = cut[cut.length - 1]
+
+  // A high surrogate as the final unit means the pair was split: drop it rather than render half
+  // a character.
+  if (last !== undefined && last.length === 1 && last.charCodeAt(0) >= 0xd800 && last.charCodeAt(0) <= 0xdbff) {
+    cut.pop()
+  }
+  return cut.join('')
 }
 
 /** Tag-shaped runs removed, whitespace collapsed. */
