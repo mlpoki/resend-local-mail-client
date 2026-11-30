@@ -1,3 +1,8 @@
+import {
+  ATTACHMENT_DOWNLOAD_STATUSES,
+  toDownloadStatus,
+  type AttachmentDownloadStatus,
+} from './narrowing'
 import type { MailDatabase } from './index'
 
 /**
@@ -25,8 +30,13 @@ import type { MailDatabase } from './index'
  *     `received_emails`.
  */
 
-/** The four values the schema's CHECK constraint allows. */
-export type AttachmentDownloadStatus = 'pending' | 'done' | 'failed' | 'skipped'
+/**
+ * Re-exported so the attachment type has one home (`./narrowing`) but callers still reach it
+ * through the module that owns the state machine. The union used to be declared here *and* as an
+ * inline literal in `shared/schemas/mail-detail.ts`; two spellings of a CHECK constraint is how
+ * one of them gets a fifth value.
+ */
+export { ATTACHMENT_DOWNLOAD_STATUSES as DOWNLOAD_STATUSES, type AttachmentDownloadStatus }
 
 export interface AttachmentRecord {
   /** The local `attachments.id`. */
@@ -95,24 +105,6 @@ interface LookupRow extends AttachmentRow {
   resend_email_id: string
 }
 
-const DOWNLOAD_STATUSES: readonly AttachmentDownloadStatus[] = [
-  'pending',
-  'done',
-  'failed',
-  'skipped',
-]
-
-/**
- * Narrows the text column to the union the schema already enforces.
- *
- * The CHECK constraint makes an unknown value impossible through this code path, so the
- * fallback is for a hand-edited database rather than a real state. `pending` is the safe
- * reading: it means "not downloaded", which is what an unknown value would be.
- */
-function toStatus(raw: string): AttachmentDownloadStatus {
-  return DOWNLOAD_STATUSES.find((status) => status === raw) ?? 'pending'
-}
-
 function toRecord(row: AttachmentRow): AttachmentRecord {
   return {
     id: row.id,
@@ -122,7 +114,7 @@ function toRecord(row: AttachmentRow): AttachmentRecord {
     contentType: row.content_type,
     size: row.size,
     localPath: row.local_path,
-    downloadStatus: toStatus(row.download_status),
+    downloadStatus: toDownloadStatus(row.download_status),
     errorMessage: row.error_message,
     createdAt: row.created_at,
   }

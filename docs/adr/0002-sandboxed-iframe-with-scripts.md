@@ -18,3 +18,25 @@
 - 高度消息必须校验 `event.source === iframe.contentWindow`；不透明源的 `origin` 恒为字符串 `"null"`，只验 origin 等于没验。
 - **永不允许**同时出现 `allow-same-origin`。两者共存时沙箱等同于关闭，这是最容易在后续维护中被「顺手加上」的一项。
 - 正文内链接点击在 iframe 内拦截，经主进程确认后用系统浏览器打开。
+
+## 实测补充：`srcdoc` 会继承父文档的 CSP（2026-11-17）
+
+框架 CSP 不是唯一生效的策略。**`srcdoc` iframe 会继承父文档的 CSP，两者取交集**，所以 bootstrap 脚本必须
+被**两份**策略同时放行。
+
+实测（真实应用壳，同一份 frame document）：
+
+| 父文档 `script-src` | frame 内 nonce 脚本 |
+| --- | --- |
+| 无 CSP | 运行 |
+| `'self'`（不含 nonce/hash） | **不运行** |
+| `'self' 'sha256-<bootstrap>'` | 运行 |
+
+后果：
+
+- 父文档 `src/renderer/index.html` 的 `script-src` 必须额外放行 bootstrap 的 `sha256-`。它只授权那一段固定字节
+  （bootstrap 不插值任何邮件内容，所以 hash 是常量），不放行任何主机或通配符，也不改变本节固定的框架 CSP。
+- 这个 hash 一旦漂移是**静默失败**：邮件照常渲染，高度消息不再到达，阅读窗格塌成 0。因此
+  `frame-document.test.ts` 既从源码重算 hash，又回去读 `index.html` 比对，两处锁住。
+- 读高度必须延后一帧：在 `load` 里同步读 `documentElement.scrollHeight` 得到 **0**（实测：`load`、`load+100ms`
+  都是 0，首个 `requestAnimationFrame` 才是 141/150）。所以首次上报由 `ResizeObserver` 触发，而不是同步读。

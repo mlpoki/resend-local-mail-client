@@ -11,6 +11,7 @@ import {
 } from './mail'
 import { addressListInput } from './address'
 import { attachmentDownloadInput, attachmentRevealInput } from './attachment'
+import { mailOpenLinkInput } from './link'
 import {
   outboundDraftInput,
   outboundListInput,
@@ -42,6 +43,7 @@ export const CHANNEL_INPUT_SCHEMAS: Record<IpcChannel, ZodType> = {
   'sync.status': noInput,
   'mail.list': mailListInput,
   'mail.get': mailGetInput,
+  'mail.openLink': mailOpenLinkInput,
   'mail.setFlags': mailSetFlagsInput,
   'mail.softDelete': mailGetInput,
   'mail.restore': mailGetInput,

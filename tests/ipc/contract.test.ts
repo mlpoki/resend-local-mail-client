@@ -24,13 +24,67 @@ const logger: Logger = {
   child: () => logger,
 }
 
+/**
+ * §5's table, as a literal.
+ *
+ * **This is the point of the test, and the earlier version lost it.** Comparing the preload surface
+ * against `IPC_CHANNELS` is a tautology: both are derived from that one array, so a channel added
+ * to it would appear on both sides and pass. The whole job of a contract test is to catch exactly
+ * that — a channel appearing without the spec being updated.
+ *
+ * So the table is transcribed here, independently. Adding a channel now requires editing *this
+ * list* too, which is the moment someone has to go and update `docs/v1-scope.md`. Three additions
+ * are deliberate and each has a written argument at `IPC_CHANNELS` or in its schema module:
+ *
+ *  - `mail.openLink` — B-10 / §7.6 needs a main-process route to `shell.openExternal`.
+ */
+const SECTION_5_CHANNELS = [
+  'credential.status',
+  'credential.set',
+  'credential.clear',
+  'domain.list',
+  'domain.create',
+  'domain.verify',
+  'sync.run',
+  'sync.status',
+  'mail.list',
+  'mail.get',
+  'mail.openLink',
+  'mail.setFlags',
+  'mail.softDelete',
+  'mail.restore',
+  'mail.emptyTrash',
+  'address.list',
+  'attachment.download',
+  'attachment.reveal',
+  'outbound.draft',
+  'outbound.send',
+  'outbound.list',
+  'outbound.resolveUnknown',
+  'reply.prepare',
+  'backup.export',
+  'backup.restore',
+  'identity.list',
+  'identity.create',
+  'identity.setDefault',
+  'identity.update',
+  'settings.get',
+  'settings.set',
+] as const
+
 describe('preload whitelist', () => {
-  it('exposes exactly the channels from docs/v1-scope.md §5', () => {
+  it('exposes exactly the channels transcribed from §5', () => {
     const api = createApi(async () => ok(undefined))
     const names = flattenApiNames(api as unknown as Record<string, unknown>)
 
-    expect(names).toHaveLength(30)
-    expect(names).toEqual([...IPC_CHANNELS].sort())
+    expect(names).toEqual([...SECTION_5_CHANNELS].sort())
+  })
+
+  it('keeps IPC_CHANNELS in step with the transcribed table', () => {
+    // Two independent spellings of one list: this is what makes the transcription above load-bearing
+    // rather than a second copy nobody reads.
+    expect([...IPC_CHANNELS].sort()).toEqual([...SECTION_5_CHANNELS].sort())
+    expect(IPC_CHANNELS).toHaveLength(31)
   })
 
   it('has a Zod input schema for every whitelisted channel', () => {

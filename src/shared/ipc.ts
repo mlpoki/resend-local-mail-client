@@ -5,6 +5,15 @@ import type { AppError } from './errors'
  * truth: the preload API, the renderer-facing method names and the main-process
  * handler registration are all derived from it, and the contract test fails if
  * any of them drifts.
+ *
+ * ## One deliberate addition to §5's table (B-10)
+ *
+ * `mail.openLink` is not in §5, and adding it is a correction rather than drift. §7.6 requires a
+ * link inside a mail body to open in the system browser after confirmation, and the only way to
+ * reach `shell.openExternal` is a main-process channel — exposing `shell` itself would break
+ * §7.2. The rule is unimplementable without this channel, so the channel is the rule being
+ * honoured rather than a feature being bolted on. `src/shared/schemas/link.ts` states the
+ * reasoning and the payload's bounds; `src/main/external-links.ts` holds the screen it applies.
  */
 export const IPC_CHANNELS = [
   'credential.status',
@@ -17,6 +26,7 @@ export const IPC_CHANNELS = [
   'sync.status',
   'mail.list',
   'mail.get',
+  'mail.openLink',
   'mail.setFlags',
   'mail.softDelete',
   'mail.restore',

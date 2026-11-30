@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { IpcFailure, callIpc, describeCode, describeFailure } from '../lib/api'
+import { bridge } from '../lib/bridge'
 import { isUnread } from '../components/mail-list-format'
 import type { AppErrorCode } from '../../shared/errors'
 import type { MailFolder } from '../../shared/schemas/mail'
@@ -67,12 +68,6 @@ const actionError = ref<string | null>(null)
 
 /** Whether another page exists *for the current filter*. */
 const hasMore = computed(() => nextCursor.value !== null)
-
-function bridge(): NonNullable<Window['api']> {
-  const api = window.api
-  if (!api) throw new Error('IPC bridge is unavailable')
-  return api
-}
 
 /** The request for the current filter, with blanks omitted rather than sent empty. */
 function filterInput(): { folder: MailFolder; address?: string; query?: string } {

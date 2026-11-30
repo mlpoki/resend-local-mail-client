@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { IpcFailure, callIpc, describeFailure } from '../lib/api'
+import { bridge } from '../lib/bridge'
 import { useRuntimeAlert } from './runtime-alert'
 import type { AppErrorCode } from '../../shared/errors'
 import type { Domain } from '../../shared/schemas/domain-types'
@@ -55,12 +56,6 @@ const hasReceivingChannel = computed<boolean | null>(() => {
   if (!loaded.value) return null
   return domains.value.some((domain) => domain.canReceive)
 })
-
-function bridge(): NonNullable<Window['api']> {
-  const api = window.api
-  if (!api) throw new Error('IPC bridge is unavailable')
-  return api
-}
 
 /** Merges one domain into the list, replacing the row with the same Resend id. */
 function upsert(domain: Domain): void {

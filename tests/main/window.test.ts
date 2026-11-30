@@ -37,4 +37,22 @@ describe('isAllowedNavigation', () => {
     expect(isAllowedNavigation('not a url', 'file:///D:/app/out/renderer/index.html')).toBe(false)
     expect(isAllowedNavigation('file:///D:/app/out/renderer/index.html', 'not a url')).toBe(false)
   })
+
+  it('refuses every destination a mail-body link could ask for', () => {
+    // B-10 / §7.6: the frame intercepts a body link and the page asks the user, but `will-navigate`
+    // is the last gate and it runs in the main process. A mail's link must never become a
+    // navigation — not to a remote page, not to a local program, not to `about:`.
+    const base = 'file:///D:/app/out/renderer/index.html'
+
+    for (const url of [
+      'https://example.test/',
+      'http://example.test/',
+      'file:///C:/Windows/notepad.exe',
+      'about:blank',
+      'data:text/html,<p>x</p>',
+      'javascript:alert(1)',
+    ]) {
+      expect(isAllowedNavigation(url, base)).toBe(false)
+    }
+  })
 })

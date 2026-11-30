@@ -4,6 +4,7 @@ import CredentialBanner from './components/CredentialBanner.vue'
 import InboxPane from './components/InboxPane.vue'
 import SyncStatus from './components/SyncStatus.vue'
 import Domains from './pages/Domains.vue'
+import MailDetail from './pages/MailDetail.vue'
 import Onboarding from './pages/Onboarding.vue'
 import { useCredentials } from './stores/credentials'
 import { useDomains } from './stores/domains'
@@ -31,6 +32,15 @@ const sync = useSync()
 /** Set when the user declines setup: they are in the shell, without a key. */
 const skippedSetup = ref(false)
 const view = ref<'inbox' | 'domains'>('inbox')
+
+/**
+ * The mail whose detail is open, or `null`.
+ *
+ * Kept apart from `view` because the two are different axes: `view` selects a top-level page and
+ * stays `inbox` while a mail is open, so closing the detail returns to the folder the reader was
+ * looking at rather than resetting their filter.
+ */
+const openMailId = ref<string | null>(null)
 
 /**
  * Whether the window is focused.
@@ -111,17 +121,21 @@ function openDomains(): void {
 /**
  * Opens one mail.
  *
- * The detail page is ticket 10 (`MailDetail.vue` + `mail.get` + the sandboxed body), so
- * there is nothing to navigate to yet. The list deliberately still emits the event: the row
- * is already marked read by the store, which is the half of "click a row" that belongs to
- * this ticket, and leaving the handler out would make the next ticket restructure the list
- * instead of filling in one function.
+ * The detail replaces the inbox in the single content slot rather than stacking beside it: the
+ * window is 1280px wide at its largest, and a side-by-side pane would leave the mail body about
+ * 500px — narrower than most newsletters' own layout. §5.2 also puts the raw-header panel and the
+ * attachment list on this page, both of which want the full width.
  *
- * The id is logged rather than shown, because a toast saying "opening m3" would be a promise
- * the app cannot keep.
+ * The id is kept in `openMailId` rather than the route, for the same reason the two views are not
+ * a router: there is no history to preserve, and "close" is one assignment.
  */
 function onOpenMail(payload: { id: string }): void {
-  console.info('[mail] open requested', payload.id)
+  openMailId.value = payload.id
+}
+
+/** Back to the list. The list re-reads itself on mount, so no manual refresh here. */
+function closeMail(): void {
+  openMailId.value = null
 }
 </script>
 
@@ -173,8 +187,19 @@ function onOpenMail(payload: { id: string }): void {
       @open-credentials="openCredentialSetup"
     />
 
+    <!--
+      One content slot, three states. The detail takes the slot rather than opening beside the
+      list: see `onOpenMail` above for why, and `openMailId` for why it is not part of `view`.
+    -->
+    <MailDetail
+      v-if="view === 'inbox' && openMailId !== null"
+      :key="openMailId"
+      :mail-id="openMailId"
+      @close="closeMail"
+    />
+
     <InboxPane
-      v-if="view === 'inbox'"
+      v-else-if="view === 'inbox'"
       :configured="credentials.configured.value"
       :receiving="domains.hasReceivingChannel.value"
       :sync-state="sync.report.value?.state ?? null"

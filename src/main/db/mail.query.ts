@@ -1,12 +1,7 @@
 import type { Statement } from 'better-sqlite3'
 import { AppErrorException } from '../../shared/errors'
 import { MAIL_FOLDERS, type MailFolder, type MailListInput } from '../../shared/schemas/mail'
-import {
-  MAIL_SYNC_STATUSES,
-  type MailListPage,
-  type MailListRow,
-  type MailSyncStatus,
-} from '../../shared/schemas/mail-types'
+import type { MailListPage, MailListRow } from '../../shared/schemas/mail-types'
 import {
   ftsPhraseOf,
   likePatternOf,
@@ -15,6 +10,7 @@ import {
   snippetOf,
 } from './search'
 import { assertCursorScope, decodeCursor, encodeCursor } from './cursor'
+import { toSyncStatus } from './narrowing'
 import type { MailDatabase } from './index'
 
 /**
@@ -116,18 +112,6 @@ interface RowShape {
   is_archived: number
   sync_status: string
   rowid: number
-}
-
-const SYNC_STATUSES = MAIL_SYNC_STATUSES
-
-/**
- * Narrows the text column to the union the schema's CHECK already enforces.
- *
- * The fallback is for a hand-edited database; `partial` is the honest reading of an unknown
- * value, since it says "we cannot promise this is whole" without claiming the body is gone.
- */
-function toSyncStatus(raw: string): MailSyncStatus {
-  return SYNC_STATUSES.find((status) => status === raw) ?? 'partial'
 }
 
 function toRow(row: RowShape, query: string): MailListRow {

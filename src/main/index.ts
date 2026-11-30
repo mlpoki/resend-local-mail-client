@@ -19,12 +19,15 @@ import { createAttachmentHandlers } from './ipc/attachment'
 import { createAddressHandlers } from './ipc/address'
 import { createCredentialHandlers } from './ipc/credential'
 import { createDomainHandlers } from './ipc/domain'
+import { createMailDetailHandlers } from './ipc/mail-detail'
 import { createMailFlagHandlers } from './ipc/mail-flags'
+import { createMailLinkHandlers } from './ipc/mail-link'
 import { createMailListHandlers } from './ipc/mail-list'
 import { createSettingsHandlers } from './ipc/settings'
 import { createSyncHandlers } from './ipc/sync'
 import { createIpcRouter, registerIpcHandlers, type IpcHandlerMap } from './ipc/registry'
 import { AppErrorException } from '../shared/errors'
+import { createExternalLinkOpener } from './external-links'
 import { createSdkApiKeyProbe } from './resend/sdk-probe'
 import { createSdkProvider } from './resend/sdk-provider'
 import { createSettingsStore } from './settings'
@@ -83,6 +86,14 @@ function createMainWindow(): void {
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event, url) => {
+    /**
+     * The last gate on a mail-body link (§7.6).
+     *
+     * Two earlier gates exist — the frame's bootstrap calls `preventDefault`, and the page asks
+     * the user before calling `mail.openLink` — but both run inside the renderer, which is where
+     * a mail's markup lives. This one runs in the main process, so a link that got past the
+     * others still cannot turn the app window into a browser.
+     */
     if (!isAllowedNavigation(url, rendererBase)) {
       logger.warn({ module: 'window', operation: 'blocked-navigation', message: url })
       event.preventDefault()
@@ -235,6 +246,23 @@ function buildServices(archive: MailDatabase): AppServices {
       logger: logger.child('mail'),
     }),
     ...createAddressHandlers({ database: archive }),
+    /**
+     * Ticket 10: the detail and the one route from a mail body to the system browser.
+     *
+     * `mail.get` reads the archive directly for the same reason `mail.list` does — a read with
+     * no policy of its own — and the query lives in `db/mail-detail.query.ts` so it is callable
+     * outside Electron.
+     *
+     * `mail.openLink` is the app's only caller of `shell.openExternal`. The opener is built once
+     * here rather than in the handler so the single-argument surface (`openExternal` and nothing
+     * else) is fixed at the composition root: a handler cannot reach for `shell.openPath`.
+     */
+    ...createMailDetailHandlers({ database: archive }),
+    ...createMailLinkHandlers({
+      opener: createExternalLinkOpener({
+        openExternal: (url) => shell.openExternal(url),
+      }),
+    }),
     ...createAttachmentHandlers({
       service: createAttachmentService({
         // §4.5's directory: a sibling of `database/` and `logs/` under `userData`, so a

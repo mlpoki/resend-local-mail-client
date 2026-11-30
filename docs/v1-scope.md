@@ -230,6 +230,7 @@ type Result<T> = Ok<T> | Err;
 | `sync.status` | — | `{ state, lastSuccessAt, error }` |
 | `mail.list` | `{ folder, address?, query?, cursor?, limit? }` | `{ rows, nextCursor }` |
 | `mail.get` | `{ id }` | `MailDetail` |
+| `mail.openLink` | `{ url }` | `void` |
 | `mail.setFlags` | `{ id, isRead?, isStarred?, isArchived? }` | `void` |
 | `mail.softDelete` | `{ id }` | `void` |
 | `mail.restore` | `{ id }` | `void` |
@@ -258,6 +259,18 @@ type Result<T> = Ok<T> | Err;
 - `mail.list` 的 `folder` 只取 `inbox | archived | starred | trash`，全部作用于 `received_emails`。已发送与草稿走 `outbound.list`，不并入 `mail.list`——否则同一通道要返回两种行形状。
 - `AppSettings` 字段：`pollVisibleSeconds`（10–600）、`pollBackgroundSeconds`（0–1800，0 表示失焦不轮询）、`syncOnLaunch`、`dailyFullScan`、`closeToTray`。主进程按范围 clamp 后再落库。
 - 入参未通过 Zod 校验时返回 `INVALID_ARGUMENT`，不进 `core/`。
+
+### 5.1 `mail.openLink`
+
+§7.6 要求「正文内链接需确认后才交给系统浏览器」，而 `shell.openExternal` 只在主进程可用。把 `shell`
+暴露给渲染进程会直接违反 §7.2（Renderer 只能通过白名单通道通信），所以这条规则**无法**在没有通道的前提下实现。
+`mail.openLink` 就是这条规则的落地方式，不是新功能：
+
+- 入参只有 `{ url }`，没有目标窗口、没有选项、没有 shell 参数。
+- 二次筛查在主进程（`src/main/external-links.ts`）：只接受 `http(s)` 与 `mailto`，长度上限与 Zod 的
+  `max` 共用同一个常量。用户确认发生在渲染进程，这是**第二道**闸门，而不是唯一一道。
+- 协议被拒时返回 `UNKNOWN_ERROR`（不是 `INVALID_ARGUMENT`：入参是合法的，是策略拒绝），
+  详情留在日志里，不把 shell 的本地路径回显给用户。
 
 ## 6. 核心流程
 

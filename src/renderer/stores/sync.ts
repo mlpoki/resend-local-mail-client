@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { IpcFailure, callIpc, describeFailure } from '../lib/api'
+import { bridge } from '../lib/bridge'
 import { useRuntimeAlert } from './runtime-alert'
 import type { SyncStatusReport } from '../../shared/schemas/sync'
 
@@ -49,12 +50,6 @@ let syncingSince: number | null = null
  * tells the user something is happening.
  */
 const PROGRESS_AFTER_MS = 3_000
-
-function bridge(): NonNullable<Window['api']> {
-  const api = window.api
-  if (!api) throw new Error('IPC bridge is unavailable')
-  return api
-}
 
 /** Reads the sync report. Keeps the previous value on failure. */
 async function refresh(): Promise<void> {

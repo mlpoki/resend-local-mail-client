@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { IpcFailure, callIpc } from '../lib/api'
+import { bridge } from '../lib/bridge'
 import { useRuntimeAlert } from './runtime-alert'
 import type { CredentialSetResult, CredentialStatus } from '../../shared/schemas/credential'
 
@@ -17,12 +18,6 @@ import type { CredentialSetResult, CredentialStatus } from '../../shared/schemas
 const configured = ref(false)
 const loading = ref(true)
 let started: Promise<void> | null = null
-
-function bridge(): NonNullable<Window['api']> {
-  const api = window.api
-  if (!api) throw new Error('IPC bridge is unavailable')
-  return api
-}
 
 /**
  * Reads the flag from the main process.
