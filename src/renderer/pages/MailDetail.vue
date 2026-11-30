@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import MailBodyFrame from '../components/MailBodyFrame.vue'
 import {
   addressOf,
@@ -79,16 +79,19 @@ async function load(id: string): Promise<void> {
   }
 }
 
+/**
+ * The page is mounted once per mail, not reloaded in place.
+ *
+ * `App.vue` keys this component on the mail id, so opening a different mail unmounts this one and
+ * mounts a fresh one — which means `onMounted` is the only load path that can run. There used to be
+ * a `watch(() => props.mailId)` beside it "in case the id changed without a remount"; it could
+ * never fire, and it is the same dead second mechanism that was removed from `MailBodyFrame`. If
+ * the key is ever dropped from `App.vue`, add the watcher back *with* a test that changes the prop
+ * on a mounted instance — otherwise the page would silently keep showing the first mail.
+ */
 onMounted(() => {
   void load(props.mailId)
 })
-
-watch(
-  () => props.mailId,
-  (id) => {
-    void load(id)
-  },
-)
 
 const hasHtml = computed(() => (detail.value?.htmlBody ?? '').trim().length > 0)
 const hasText = computed(() => (detail.value?.textBody ?? '').trim().length > 0)

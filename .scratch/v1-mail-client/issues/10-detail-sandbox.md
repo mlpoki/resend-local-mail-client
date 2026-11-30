@@ -69,6 +69,19 @@
 
 **两处补测试**（审查指出这是「快测看不到的洞」）：新建 `vitest.config.ts` 装 `@vitejs/plugin-vue`（此前没有配置，任何 `.vue` 都无法被单测加载，这正是守卫没有快速回归的原因），补 `MailBodyFrame.test.ts` 13 条；e2e 的附件项从「读 IPC 载荷」改成「读渲染出来的行」，否则 UI 什么都不显示也能过。
 
+**第三轮（2026-11-30）：把本票范围内的测试补完**
+
+用户问「还有什么需要测试的吗」，逐项查实后补了这些，`pnpm test` 从 876 涨到 **894**（`MailDetail.test.ts` 18 条），e2e 仍 19/19。
+
+1. **`MailDetail.vue` 里还有一个永不触发的 `watch`。** 和我在 `MailBodyFrame` 删掉的是同一个缺陷——`App.vue` 的 `:key="openMailId"` 会重挂载整个页面，watcher 没有触发机会。删掉，并在原处写清「如果将来去掉 key，要连测试一起加回来」。
+2. **详情页此前一行单测都没有。** 新增 18 条：信封四字段、无 cc 时不渲染 cc 行、空正文、`failed`/`partial`/`complete` 三态、原始头默认折叠、纯文本正文不被当 HTML 解析、附件行四态（可下载/可 reveal/`skipped` 不给下载/`failed` 显示重试）。
+3. **发现一处全套测试抓不住的回归**：把 `needsResync` 改成对 `partial` 也报警，**862 个测试全绿**——正是审查警告的「后人照着旧注释改」。补断言后能反红。
+4. **发现测试工厂静默吞参数**：`attachment()` 原是零参工厂，但三处调用写成 `attachment({ downloadStatus: 'done' })`，对象被默默丢弃，于是「done 行」渲染成 `pending`、reveal 按钮永不出现，失败看起来像组件 bug。TypeScript 没抓住的原因是调用嵌在 `detail({ attachments: [...] })` 里，元素类型来自那个上下文，多出来的实参没被检查。已给工厂加参数并在注释里记下这个坑。
+5. **e2e 里真正会 flake 的固定等待改成条件轮询**：`configureKey` 的 reload 后 `sleep(1500)` 改为等渲染器就绪；伪造消息后的 `sleep(500)` 改为「读到高度不再变化」。剩下 3 处 `sleep` 是退避（1200ms）和取样间隔（350/300ms），那是语义不是等待事件。
+6. **e2e 的附件项改成点按钮**：从「直接调 `attachment.download` 通道」改成「点渲染出来的按钮」，这样才验的是「点附件才下载」。
+
+**有一件事我做不到，如实说明**：原始头面板的 `@toggle` 处理器，在 jsdom 里**无法**被证明必要。我试了三版：（a）事件后立刻断言 `panel.open`，去掉处理器照样过，因为浏览器自己维护该属性；（b）等重渲染再断言，仍过——实测确认 Vue 会把 DOM 当前值当作旧值、对未变化的 `:open` 不写回，所以这个绑定从 DOM 侧打不破。最终那条测试只锁定「展开后保持展开」这个面向行为，并在注释里写清处理器的必要性不是 jsdom 能证明的，没有假装它是守卫。
+
 **`mail.openLink` 是契约的新增，已写进文档**
 
 §5 说「不在上表的通道一律不存在」，而 §7.6 要求正文链接确认后交系统浏览器——`shell.openExternal` 只在主进程可用，暴露 `shell` 会违反 §7.2。没有通道这条规则无法实现。已补 `docs/v1-scope.md` §5 表与 §5.1 说明；`tests/ipc/contract.test.ts` 原本改成拿 `IPC_CHANNELS` 和自己比（同义反复，失去了唯一职责），现改为**独立转写**一张表与 `IPC_CHANNELS` 双向比对。
@@ -78,3 +91,4 @@
 - 「不加载远程资源」的证明是构造性的：占位替换发生在 `srcdoc` 之前，URL 已不在文档里。e2e 没有监听网络层去观察「确实没有请求发出」。
 - `body *{position:static !important}` 挡不住邮件自己的行内 `!important`。主界面不受影响是因为 iframe 是自己的盒子，不是因为这行 CSS。
 - 内嵌图被 `skipped` 的那封信，正文里那张图永久是占位符（票 07 的已知限制，本票不重新抓取）。
+- 链接确认对话框（`link-dialog`）仍无测试：唯一入口是 iframe 内点击 → `postMessage` → 组件 `event.source` 校验，jsdom 没有真 iframe。要测需把对话框逻辑抽成纯函数，或加一条真 Electron e2e。属于本票范围内的欠账。

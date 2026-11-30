@@ -109,12 +109,30 @@ async function configureKey(cdp, key) {
     attempt < 2 && parsed?.ok === false && parsed?.error?.code === 'NETWORK_ERROR';
     attempt += 1
   ) {
+    // A fixed 1.2 s here is a *backoff*, not a poll: retrying a network failure faster than this
+    // would just fail again. It is not a flake source.
     await sleep(1200)
     parsed = await invoke(cdp, 'credential.set', { apiKey: key })
   }
   if (parsed?.ok === true) {
     await cdp.evaluate('location.reload(); true')
-    await sleep(1500)
+    /**
+     * Wait for the reloaded document rather than sleeping through it.
+     *
+     * This was `await sleep(1500)`: on a loaded machine 1.5 s is sometimes not enough for the
+     * renderer to attach, and every assertion after it then runs against a blank page — a flake
+     * whose symptom ("no mail rows") looks nothing like its cause. The condition is the same one
+     * the rest of the script uses to decide the app is up.
+     */
+    await waitFor(
+      async () =>
+        cdp.evaluate(
+          `document.querySelector('#app') !== null || document.querySelector('[data-testid]') !== null
+             ? true
+             : null`,
+        ).catch(() => null),
+      { timeoutMs: 20_000, what: 'the reloaded renderer' },
+    )
   }
   return parsed
 }
@@ -579,6 +597,8 @@ async function main() {
 
     const before = await waitFor(
       async () => {
+        // Two reads with a gap: "settled" means the same value twice, which is the only way to
+        // tell a rendered height from a placeholder that has not been replaced yet.
         const first = await readHeight()
         await sleep(350)
         const second = await readHeight()
@@ -596,8 +616,24 @@ async function main() {
          return true;
        })()`,
     )
-    await sleep(500)
-    const after = await readHeight()
+
+    /**
+     * Wait for the height to *stop changing*, rather than for a fixed 500 ms.
+     *
+     * A fixed wait cannot distinguish "the forged message was refused, so nothing happened" from
+     * "the forged message was accepted and the layout has not reflowed yet" — the second would
+     * silently pass on a slow machine, which is the one case this assertion exists to catch. Two
+     * equal reads only mean something if a third confirms it, so the loop reads until it is stable.
+     */
+    const after = await waitFor(
+      async () => {
+        const first = await readHeight()
+        await sleep(300)
+        const second = await readHeight()
+        return first === second ? second : null
+      },
+      { timeoutMs: 10_000, what: 'the height after the forged message to settle' },
+    ).catch(() => null)
 
     record(
       '[ticket] a message forged from another source does not change the height',
