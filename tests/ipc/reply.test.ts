@@ -59,6 +59,7 @@ describe('reply IPC handlers', () => {
       ok: true,
       data: {
         from: 'alice@example.com',
+        fromSendable: true,
         fallbackTier: 'exact',
         fallbackReason: null,
         matchedRecipient: 'alice@example.com',

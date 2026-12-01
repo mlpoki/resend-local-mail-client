@@ -49,6 +49,7 @@ function makeIdentity(overrides: Partial<SenderIdentity> = {}): SenderIdentity {
 function makePrepareResult(overrides: Partial<ReplyPrepareResult> = {}): ReplyPrepareResult {
   return {
     from: 'alice@example.com',
+    fromSendable: true,
     fallbackTier: 'exact',
     fallbackReason: null,
     matchedRecipient: 'alice@example.com',
@@ -284,6 +285,47 @@ describe('Compose.vue (C-05 & C-06)', () => {
     view.query<HTMLButtonElement>('compose-go-domains')?.click()
     await flush()
     expect(view.onOpenDomains).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps Send enabled for Catch-all reply when domains failed to load remotely', async () => {
+    const domainList = vi.fn(async () => ({
+      ok: false as const,
+      error: { code: 'AUTH_INVALID' as const, message: 'No key' },
+    }))
+    const identityList = vi.fn(async () => ({
+      ok: true as const,
+      data: [],
+    }))
+    const prepare = vi.fn(async () => ({
+      ok: true as const,
+      data: makePrepareResult({
+        from: 'catchall@send.example.com',
+        fromSendable: true,
+        fallbackTier: 'exact',
+      }),
+    }))
+    const api = {
+      domain: { list: domainList },
+      identity: { list: identityList },
+      reply: { prepare },
+      outbound: { draft: vi.fn(), send: vi.fn(), list: vi.fn() },
+    } as unknown as Api
+    vi.stubGlobal('window', Object.assign(window, { api }))
+
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    const app = createApp({
+      render: () => h(Compose, { replyEmailId: 'm-catchall' }),
+    })
+    app.mount(root)
+    cleanups.push(() => {
+      app.unmount()
+      root.remove()
+    })
+    await flush()
+
+    expect(root.querySelector('[data-testid="compose-domain-blocked"]')).toBeNull()
+    expect(root.querySelector<HTMLButtonElement>('[data-testid="compose-send"]')?.disabled).toBe(false)
   })
 
   it('keeps preview and submitted draft payload identical', async () => {

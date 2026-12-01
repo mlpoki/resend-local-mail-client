@@ -50,6 +50,7 @@ const references = ref<string[]>([])
 const fallbackTier = ref<ReplyFallbackTier | null>(null)
 const fallbackReason = ref<string | null>(null)
 const matchedRecipient = ref<string | null>(null)
+const preparedFrom = ref<{ address: string; sendable: boolean } | null>(null)
 const threadUncertain = ref(false)
 const threadUncertainReason = ref<string | null>(null)
 
@@ -105,9 +106,26 @@ const fromOptions = computed(() => {
   return list
 })
 
-const fromCapability = computed(() =>
-  evaluateFromCapability(fromAddress.value, identities.identities.value, domains.domains.value),
-)
+const fromCapability = computed(() => {
+  const evaluated = evaluateFromCapability(
+    fromAddress.value,
+    identities.identities.value,
+    domains.domains.value,
+  )
+  if (evaluated.canSend) return evaluated
+  // When remote domain.list failed (offline / no API key), trust reply.prepare's
+  // local domains check for its recommended From address until domains load.
+  const current = fromAddress.value.trim().toLowerCase()
+  if (
+    !domains.loaded.value &&
+    preparedFrom.value !== null &&
+    preparedFrom.value.address === current &&
+    preparedFrom.value.sendable
+  ) {
+    return { canSend: true, reason: null }
+  }
+  return evaluated
+})
 
 const serialized = computed(() => serializeComposeBody(rawHtml.value))
 
@@ -154,6 +172,10 @@ async function initCompose(): Promise<void> {
         bridge().reply.prepare({ emailId: props.replyEmailId! }),
       )
       fromAddress.value = prepared.from ?? ''
+      preparedFrom.value =
+        prepared.from !== null
+          ? { address: prepared.from.trim().toLowerCase(), sendable: prepared.fromSendable }
+          : null
       toInput.value = prepared.to.join(', ')
       subject.value = prepared.subject
       inReplyTo.value = prepared.inReplyTo

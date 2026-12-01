@@ -152,7 +152,68 @@ function seedFixture() {
       now,
     )
     insertRecipient.run('m-noid', 'support@send.example.com', 'to')
+
+    insertMail.run(
+      'm-catchall',
+      're-catchall',
+      'th-catchall',
+      'erin@client.test',
+      'Catch-all Tier 1',
+      'Catch-all recipient match',
+      'Catch-all recipient match',
+      JSON.stringify({ 'message-id': '<m-catch@client.test>' }),
+      'm-catch@client.test',
+      '2026-12-01T10:00:30.000Z',
+      now,
+    )
+    insertRecipient.run('m-catchall', 'catchall-unregistered@send.example.com', 'to')
   })
+}
+
+async function pressEnter(cdp) {
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+    nativeVirtualKeyCode: 13,
+  })
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'char',
+    text: '\r',
+    unmodifiedText: '\r',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+    nativeVirtualKeyCode: 13,
+  })
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+    nativeVirtualKeyCode: 13,
+  })
+}
+
+async function typeText(cdp, text) {
+  for (const ch of text) {
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      text: ch,
+      unmodifiedText: ch,
+      key: ch,
+    })
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: ch,
+    })
+  }
+}
+
+async function typeLine(cdp, text) {
+  await typeText(cdp, text)
+  await pressEnter(cdp)
 }
 
 async function openMailAndReply(cdp, subjectText) {
@@ -373,6 +434,206 @@ try {
       formCheck.sendDisabled === true,
     JSON.stringify(formCheck),
   )
+
+  // 6. Catch-all unregistered recipient hits tier 1 exact match and stays sendable
+  await openMailAndReply(handle.cdp, 'Catch-all Tier 1')
+  const catchallInfo = await handle.cdp.evaluate(`({
+    tier: document.querySelector('[data-testid="from-fallback-notice"]')?.getAttribute('data-fallback-tier'),
+    notice: document.querySelector('[data-testid="from-fallback-notice"]')?.textContent ?? '',
+    from: document.querySelector('[data-testid="compose-from"]')?.value ?? '',
+    sendDisabled: document.querySelector('[data-testid="compose-send"]')?.disabled ?? true,
+  })`)
+  record(
+    'Catch-all 未登记收件地址命中一级回退且允许发送',
+    catchallInfo.tier === 'exact' &&
+      catchallInfo.from === 'catchall-unregistered@send.example.com' &&
+      catchallInfo.notice.includes('catchall-unregistered@send.example.com') &&
+      catchallInfo.sendDisabled === false,
+    JSON.stringify(catchallInfo),
+  )
+
+  // 7. Typora Markdown input rules + toolbar + real ClipboardEvent paste sanitization
+  await handle.cdp.evaluate(`document.querySelector('[data-testid="btn-compose"]').click(); true`)
+  await waitFor(
+    () =>
+      handle.cdp.evaluate(
+        `document.querySelector('[data-testid="compose-page"]') !== null && document.querySelector('[data-testid="compose-loading"]') === null`,
+      ),
+    { what: 'fresh compose for tiptap input' },
+  )
+
+  await handle.cdp.evaluate(`document.querySelector('[data-testid="compose-editor-content"]').focus(); true`)
+  await typeLine(handle.cdp, '## Markdown Title')
+  await typeLine(handle.cdp, '- bullet item')
+  await pressEnter(handle.cdp)
+  await typeLine(handle.cdp, '> quote line')
+  await pressEnter(handle.cdp)
+  await handle.cdp.evaluate(`document.querySelector('[data-testid="editor-btn-bold"]').click(); true`)
+  await typeText(handle.cdp, 'bold text')
+
+  await waitFor(
+    () =>
+      handle.cdp.evaluate(`(() => {
+        const el = document.querySelector('[data-testid="compose-editor-content"]');
+        return Boolean(el && el.querySelector('h2') && el.querySelector('ul li') && el.querySelector('blockquote') && el.querySelector('strong'));
+      })()`),
+    { what: 'tiptap markdown & toolbar rendering' },
+  )
+
+  const tiptapCheck = await handle.cdp.evaluate(`(() => {
+    const el = document.querySelector('[data-testid="compose-editor-content"]');
+    return {
+      h2: el.querySelector('h2')?.textContent ?? '',
+      li: el.querySelector('ul li')?.textContent ?? '',
+      quote: el.querySelector('blockquote')?.textContent ?? '',
+      strong: el.querySelector('strong')?.textContent ?? '',
+    };
+  })()`)
+  record(
+    'Typora 式 Markdown 快捷键与精简工具栏即时渲染',
+    tiptapCheck.h2 === 'Markdown Title' &&
+      tiptapCheck.li === 'bullet item' &&
+      tiptapCheck.quote === 'quote line' &&
+      tiptapCheck.strong === 'bold text',
+    JSON.stringify(tiptapCheck),
+  )
+
+  // Dispatch real browser ClipboardEvent paste with dirty HTML
+  await handle.cdp.evaluate(`(() => {
+    const el = document.querySelector('[data-testid="compose-editor-content"]');
+    el.focus();
+    const dt = new DataTransfer();
+    dt.setData('text/html', '<script>alert(1)</script><span style="color:red" onclick="evil()">CleanPaste</span>');
+    dt.setData('text/plain', 'CleanPaste');
+    el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+    return true;
+  })()`)
+  await waitFor(
+    () =>
+      handle.cdp.evaluate(
+        `document.querySelector('[data-testid="compose-editor-content"]')?.textContent?.includes('CleanPaste')`,
+      ),
+    { what: 'pasted plain text' },
+  )
+  const pasteHtml = await handle.cdp.evaluate(
+    `document.querySelector('[data-testid="compose-editor-content"]')?.innerHTML ?? ''`,
+  )
+  record(
+    '真实粘贴事件清理外部 HTML 与内联脚本/样式',
+    pasteHtml.includes('CleanPaste') && !pasteHtml.includes('<script') && !pasteHtml.includes('style='),
+    pasteHtml,
+  )
+
+  // 8. CC/BCC draft save + Outbound resume draft round-trip updating same draft in-place
+  await handle.cdp.evaluate(`(() => {
+    const to = document.querySelector('[data-testid="compose-to"]');
+    to.value = 'to@remote.test';
+    to.dispatchEvent(new Event('input'));
+    document.querySelector('[data-testid="compose-toggle-cc-bcc"]').click();
+    return true;
+  })()`)
+  await waitFor(() => handle.cdp.evaluate(`document.querySelector('[data-testid="compose-cc"]') !== null`), {
+    what: 'cc/bcc fields',
+  })
+  await handle.cdp.evaluate(`(() => {
+    const cc = document.querySelector('[data-testid="compose-cc"]');
+    cc.value = 'cc@remote.test';
+    cc.dispatchEvent(new Event('input'));
+    const bcc = document.querySelector('[data-testid="compose-bcc"]');
+    bcc.value = 'bcc@remote.test';
+    bcc.dispatchEvent(new Event('input'));
+    const subj = document.querySelector('[data-testid="compose-subject"]');
+    subj.value = 'Draft Loop v1';
+    subj.dispatchEvent(new Event('input'));
+    return true;
+  })()`)
+  await handle.cdp.evaluate(`document.querySelector('[data-testid="compose-save-draft"]').click(); true`)
+  await waitFor(() => handle.cdp.evaluate(`document.querySelector('[data-testid="compose-status"]') !== null`), {
+    what: 'draft loop v1 saved',
+  })
+
+  const v1Row = withDb((db) =>
+    db.prepare('SELECT id, idempotency_key FROM outbound_emails WHERE subject = ?').get('Draft Loop v1'),
+  )
+
+  await handle.cdp.evaluate(`document.querySelector('[data-testid="tab-outbound"]').click(); true`)
+  await waitFor(
+    () =>
+      handle.cdp.evaluate(
+        `Array.from(document.querySelectorAll('[data-testid="outbound-row"]')).some(el => el.textContent.includes('Draft Loop v1'))`,
+      ),
+    { what: 'Draft Loop v1 row on outbound page' },
+  )
+  await handle.cdp.evaluate(`(() => {
+    const row = Array.from(document.querySelectorAll('[data-testid="outbound-row"]'))
+      .find(el => el.textContent.includes('Draft Loop v1'));
+    row.querySelector('[data-testid="outbound-resume-draft"]').click();
+    return true;
+  })()`)
+  await waitFor(
+    () =>
+      handle.cdp.evaluate(
+        `document.querySelector('[data-testid="compose-page"]') !== null && document.querySelector('[data-testid="compose-subject"]')?.value === 'Draft Loop v1'`,
+      ),
+    { what: 'resumed draft in compose' },
+  )
+
+  const resumedFields = await handle.cdp.evaluate(`({
+    to: document.querySelector('[data-testid="compose-to"]')?.value ?? '',
+    cc: document.querySelector('[data-testid="compose-cc"]')?.value ?? '',
+    bcc: document.querySelector('[data-testid="compose-bcc"]')?.value ?? '',
+    subject: document.querySelector('[data-testid="compose-subject"]')?.value ?? '',
+  })`)
+
+  await handle.cdp.evaluate(`(() => {
+    const subj = document.querySelector('[data-testid="compose-subject"]');
+    subj.value = 'Draft Loop v2';
+    subj.dispatchEvent(new Event('input'));
+    return true;
+  })()`)
+  await handle.cdp.evaluate(`document.querySelector('[data-testid="compose-save-draft"]').click(); true`)
+  await waitFor(() => handle.cdp.evaluate(`document.querySelector('[data-testid="compose-status"]') !== null`), {
+    what: 'draft loop v2 saved',
+  })
+
+  const v2Check = withDb((db) => {
+    const row = db
+      .prepare('SELECT id, subject, idempotency_key FROM outbound_emails WHERE id = ?')
+      .get(v1Row?.id)
+    const recips = db
+      .prepare('SELECT address, kind FROM outbound_recipients WHERE outbound_id = ? ORDER BY kind')
+      .all(v1Row?.id)
+    return { row, recips }
+  })
+
+  record(
+    '已发送页草稿续编回填 To/CC/BCC 并原地更新保持幂等键不变',
+    resumedFields.to === 'to@remote.test' &&
+      resumedFields.cc === 'cc@remote.test' &&
+      resumedFields.bcc === 'bcc@remote.test' &&
+      v2Check.row?.id === v1Row?.id &&
+      v2Check.row?.subject === 'Draft Loop v2' &&
+      v2Check.row?.idempotency_key === v1Row?.idempotency_key &&
+      v2Check.recips.length === 3,
+    JSON.stringify({ resumedFields, v2Check }),
+  )
+
+  // 9. Clicking "前往域名页配置" navigates to Domains page when From domain is blocked
+  await handle.cdp.evaluate(`(() => {
+    const sel = document.querySelector('[data-testid="compose-from"]');
+    sel.value = 'blocked@unverified.org';
+    sel.dispatchEvent(new Event('change'));
+    return true;
+  })()`)
+  await waitFor(
+    () => handle.cdp.evaluate(`document.querySelector('[data-testid="compose-go-domains"]') !== null`),
+    { what: 'compose-go-domains button' },
+  )
+  await handle.cdp.evaluate(`document.querySelector('[data-testid="compose-go-domains"]').click(); true`)
+  await waitFor(() => handle.cdp.evaluate(`document.querySelector('#domains-title') !== null`), {
+    what: 'domains page after navigation',
+  })
+  record('域名不可发时点击引导按钮成功跳转至域名页', true)
 } finally {
   if (handle !== null) await stopGracefully(handle)
   if (!keep) rmSync(profileDir, { recursive: true, force: true })

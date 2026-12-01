@@ -156,6 +156,7 @@ export function createReplyService(deps: ReplyServiceDeps): ReplyService {
       )
 
       let from: string | null = null
+      let fromSendable = false
       let fallbackTier: ReplyPrepareResult['fallbackTier'] = 'none'
       let fallbackReason: string | null = null
       let matchedRecipient: string | null = primaryRecipient
@@ -165,6 +166,7 @@ export function createReplyService(deps: ReplyServiceDeps): ReplyService {
         const matchedIdentity = usableIdentityByAddress.get(addr)
         if (matchedIdentity !== undefined || sendableDomains.has(domainOf(addr))) {
           from = addr
+          fromSendable = true
           fallbackTier = 'exact'
           matchedRecipient = addr
           fallbackReason = null
@@ -183,6 +185,7 @@ export function createReplyService(deps: ReplyServiceDeps): ReplyService {
           )
           if (sameRootIdentity !== undefined) {
             from = sameRootIdentity.emailAddress
+            fromSendable = true
             fallbackTier = 'same_root_domain'
             matchedRecipient = addr
             fallbackReason = `原收件地址 ${addr} 所在域名不可发信，已回退到同根域发件身份 ${sameRootIdentity.emailAddress}。`
@@ -196,6 +199,7 @@ export function createReplyService(deps: ReplyServiceDeps): ReplyService {
         const defaultIdentity = allIdentities.find((identity) => identity.isDefault) ?? null
         if (defaultIdentity !== null) {
           from = defaultIdentity.emailAddress
+          fromSendable = defaultIdentity.usableForFrom
           fallbackTier = 'default'
           fallbackReason =
             primaryRecipient !== null
@@ -203,6 +207,7 @@ export function createReplyService(deps: ReplyServiceDeps): ReplyService {
               : `未匹配到原收件地址，已回退到默认发件身份 ${defaultIdentity.emailAddress}。`
         } else {
           fallbackTier = 'none'
+          fromSendable = false
           fallbackReason =
             primaryRecipient !== null
               ? `原收件地址 ${primaryRecipient} 不可发信，且本地还没有配置默认发件身份，请先选择或登记可用发件身份。`
@@ -240,6 +245,7 @@ export function createReplyService(deps: ReplyServiceDeps): ReplyService {
 
       return {
         from,
+        fromSendable,
         fallbackTier,
         fallbackReason,
         matchedRecipient,

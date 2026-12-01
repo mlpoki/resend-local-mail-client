@@ -137,6 +137,7 @@ describe('createReplyService (C-05)', () => {
     const result = service.prepare('m-1')
     expect(result).toEqual({
       from: 'support@mail.example.com',
+      fromSendable: true,
       fallbackTier: 'exact',
       fallbackReason: null,
       matchedRecipient: 'support@mail.example.com',

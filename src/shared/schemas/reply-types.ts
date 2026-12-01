@@ -2,6 +2,8 @@ export type ReplyFallbackTier = 'exact' | 'same_root_domain' | 'default' | 'none
 
 export interface ReplyPrepareResult {
   from: string | null
+  /** 基于本地 domains 镜像判定的当前推荐 From 是否可发。 */
+  fromSendable: boolean
   fallbackTier: ReplyFallbackTier
   /** 落到二级/三级/无可用身份时的明确原因文案（必须包含实际地址）；一级命中时为 null。 */
   fallbackReason: string | null
