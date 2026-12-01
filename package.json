@@ -38,7 +38,8 @@
     "e2e:mail-detail": "node scripts/e2e-mail-detail.mjs",
     "e2e:identities": "node scripts/e2e-identities.mjs",
     "e2e:outbound": "node scripts/e2e-outbound.mjs",
-    "e2e:compose": "node scripts/e2e-compose.mjs"
+    "e2e:compose": "node scripts/e2e-compose.mjs",
+    "e2e:tray": "node scripts/e2e-tray.mjs"
   },
   "dependencies": {
     "@tiptap/extension-link": "^3.35.1",
