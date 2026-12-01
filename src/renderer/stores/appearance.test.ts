@@ -28,3 +28,25 @@ it('follows the live system theme until the user chooses a persistent override',
     localStorage.clear()
   }
 })
+
+it('shows no background when a saved local image cannot be read', async () => {
+  vi.resetModules()
+  vi.stubGlobal('indexedDB', {
+    open() {
+      throw new Error('Storage unavailable')
+    },
+  })
+  localStorage.setItem('backgroundPreset', 'custom')
+
+  try {
+    const { useAppearance } = await import('./appearance')
+    const appearance = useAppearance()
+    await vi.waitFor(() => {
+      expect(appearance.backgroundPreset.value).toBe('none')
+      expect(document.documentElement.dataset.background).toBe('none')
+    })
+  } finally {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  }
+})

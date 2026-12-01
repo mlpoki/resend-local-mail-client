@@ -91,7 +91,7 @@ const showEmpty = computed(() => props.mailCount === null || props.mailCount ===
     >
       <AppIcon name="warning" />
       <span>还没有配置 API Key，收件不会开始。</span>
-      <button type="button" class="m3-button m3-button--text" @click="emit('configure')">去配置</button>
+      <button type="button" class="action m3-button m3-button--text" @click="emit('configure')">去配置</button>
     </div>
 
     <!-- A key is present, but nothing can receive. Named precisely, with the fix. -->
@@ -103,7 +103,7 @@ const showEmpty = computed(() => props.mailCount === null || props.mailCount ===
     >
       <AppIcon name="warning" />
       <span>还没有可用的收件通道。需要一个已开启 Receiving 的域名，并加上它要求的 MX 记录。</span>
-      <button type="button" class="m3-button m3-button--text" @click="emit('open-domains')">去配置域名</button>
+      <button type="button" class="action m3-button m3-button--text" @click="emit('open-domains')">去配置域名</button>
     </div>
 
     <div v-if="showEmpty" class="empty" data-testid="inbox-empty">

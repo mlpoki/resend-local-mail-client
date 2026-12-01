@@ -131,6 +131,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .body-frame {
+  padding: 14px 16px;
   border-radius: var(--md-radius-panel);
   background: var(--md-mail-paper-bg);
   color: var(--md-mail-paper-text);

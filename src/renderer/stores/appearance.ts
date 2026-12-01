@@ -16,13 +16,18 @@ export const backgroundPresets = [
   { id: 'obsidian-glow', label: '暮石炭光' },
 ] as const
 
+export const appearanceRanges = {
+  opacity: { min: 65, max: 96, initial: 82 },
+  blur: { min: 0, max: 32, initial: 20 },
+} as const
+
 type ThemeMode = (typeof themeModes)[number]['id']
 type BackgroundPreset = (typeof backgroundPresets)[number]['id'] | 'custom'
 
 const themeMode = ref<ThemeMode>('system')
 const backgroundPreset = ref<BackgroundPreset>('none')
-const surfaceOpacity = ref(82)
-const surfaceBlur = ref(20)
+const surfaceOpacity = ref<number>(appearanceRanges.opacity.initial)
+const surfaceBlur = ref<number>(appearanceRanges.blur.initial)
 const wallpaper = ref<string | null>(null)
 const wallpaperBusy = ref(false)
 const systemDark = ref(false)
@@ -32,8 +37,10 @@ const resolvedTheme = computed(() =>
 let started = false
 let wallpaperLoaded: Promise<void>
 
-function clamp(value: number, min: number, max: number, fallback: number): number {
-  return Number.isFinite(value) ? Math.round(Math.min(max, Math.max(min, value))) : fallback
+function clamp(value: number, range: { min: number; max: number; initial: number }): number {
+  return Number.isFinite(value)
+    ? Math.round(Math.min(range.max, Math.max(range.min, value)))
+    : range.initial
 }
 
 function selectBackground(preset: BackgroundPreset): void {
@@ -47,12 +54,12 @@ function setThemeMode(mode: ThemeMode): void {
 }
 
 function setSurfaceOpacity(value: number): void {
-  surfaceOpacity.value = clamp(value, 65, 96, 82)
+  surfaceOpacity.value = clamp(value, appearanceRanges.opacity)
   localStorage.setItem('surfaceOpacity', String(surfaceOpacity.value))
 }
 
 function setSurfaceBlur(value: number): void {
-  surfaceBlur.value = clamp(value, 0, 32, 20)
+  surfaceBlur.value = clamp(value, appearanceRanges.blur)
   localStorage.setItem('surfaceBlur', String(surfaceBlur.value))
 }
 
@@ -80,17 +87,23 @@ export function useAppearance() {
     backgroundPreset.value = savedPreset === 'custom'
       ? 'custom'
       : backgroundPresets.find(({ id }) => id === savedPreset)?.id ?? 'none'
-    surfaceOpacity.value = clamp(Number(localStorage.getItem('surfaceOpacity') ?? 82), 65, 96, 82)
-    surfaceBlur.value = clamp(Number(localStorage.getItem('surfaceBlur') ?? 20), 0, 32, 20)
+    surfaceOpacity.value = clamp(
+      Number(localStorage.getItem('surfaceOpacity') ?? appearanceRanges.opacity.initial),
+      appearanceRanges.opacity,
+    )
+    surfaceBlur.value = clamp(
+      Number(localStorage.getItem('surfaceBlur') ?? appearanceRanges.blur.initial),
+      appearanceRanges.blur,
+    )
 
     const system = window.matchMedia?.('(prefers-color-scheme: dark)')
     systemDark.value = system?.matches ?? false
     system?.addEventListener('change', (event) => { systemDark.value = event.matches })
 
-    wallpaperLoaded = readWallpaper().then((dataUri) => {
+    wallpaperLoaded = readWallpaper().catch(() => null).then((dataUri) => {
       wallpaper.value = dataUri
       if (dataUri === null && backgroundPreset.value === 'custom') selectBackground('none')
-    }).catch(() => {})
+    })
 
     // Keep this effect alive for the window lifetime, independently of the first caller.
     effectScope(true).run(() => watchEffect(() => {

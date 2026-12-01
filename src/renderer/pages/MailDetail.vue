@@ -12,6 +12,7 @@ import {
   textBodyPreview,
   truncateHeader,
 } from '../components/mail-detail-format'
+import { senderLabel } from '../components/mail-list-format'
 import { callIpc, describeFailure } from '../lib/api'
 import { bridge } from '../lib/bridge'
 import { useMail } from '../stores/mail'
@@ -228,10 +229,8 @@ async function markRead(): Promise<void> {
       <dl class="meta">
         <dt>发件人</dt>
         <dd data-testid="detail-from">
-          <span class="name" :class="{ 'm3-mono': addressOf(detail.from) === detail.from }">{{ detail.from }}</span>
-          <span v-if="addressOf(detail.from) !== detail.from" class="addr">{{
-            addressOf(detail.from)
-          }}</span>
+          <span v-if="senderLabel(detail.from) !== addressOf(detail.from)" class="name">{{ senderLabel(detail.from) }}</span>
+          <span class="addr">{{ addressOf(detail.from) }}</span>
         </dd>
 
         <dt>收件人</dt>

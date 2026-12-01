@@ -410,7 +410,7 @@ function onRowFocus(index: number): void {
     <ol
       v-if="store.rows.value.length > 0"
       :key="store.folder.value"
-      class="rows m3-fade-in"
+      class="rows m3-view-enter-active"
       data-testid="mail-rows"
       aria-label="邮件列表，用方向键移动"
       @keydown="onListKeydown"
@@ -426,7 +426,7 @@ function onRowFocus(index: number): void {
         data-testid="mail-row"
       >
         <button type="button" class="row-main" @click="open(row)" @focus="onRowFocus(index)">
-          <span class="row-from">{{ senderLabel(row.from) }}</span>
+          <span class="row-from" :class="{ 'm3-mono': senderLabel(row.from).includes('@') }">{{ senderLabel(row.from) }}</span>
           <span class="row-subject">{{ row.subject }}</span>
           <span class="row-snippet">{{ row.snippet }}</span>
         </button>

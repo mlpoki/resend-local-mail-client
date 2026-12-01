@@ -1,4 +1,4 @@
-<script setup lang="ts">
+<script lang="ts">
 const paths = {
   mail: 'M3 5h18v14H3z M3 6l9 7 9-7',
   inbox: 'M3 13l3-8h12l3 8v6H3z M3 13h5l2 3h4l2-3h5',
@@ -24,7 +24,9 @@ const paths = {
   image: 'M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8h.01',
   palette: 'M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1-3.7 2 2 0 0 1 1-3.7h2c3 0 4-2.1 4-4.1C21 6 17 3 12 3z M7 11h.01 M10 7h.01 M15 7h.01',
 } as const
+</script>
 
+<script setup lang="ts">
 defineProps<{ name: keyof typeof paths }>()
 </script>
 

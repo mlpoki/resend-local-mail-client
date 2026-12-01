@@ -117,6 +117,7 @@ describe('Settings page', () => {
     expect(opacity.disabled).toBe(false)
     opacity.value = '71'
     opacity.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(localStorage.getItem('surfaceOpacity')).toBe('71')
     expect(active.api.set).not.toHaveBeenCalled()
     active.destroy()
 

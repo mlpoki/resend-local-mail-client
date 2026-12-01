@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import AppIcon from './AppIcon.vue'
-import { backgroundPresets, themeModes, useAppearance } from '../stores/appearance'
+import { appearanceRanges, backgroundPresets, themeModes, useAppearance } from '../stores/appearance'
 
 const {
   themeMode, backgroundPreset, surfaceOpacity, surfaceBlur, wallpaper, wallpaperBusy,
@@ -111,7 +111,8 @@ function onUpload(event: Event): void {
       <label>
         <span>表面通透度 <output>{{ surfaceOpacity }}%</output></span>
         <input
-          type="range" min="65" max="96" :value="surfaceOpacity"
+          type="range"
+          :min="appearanceRanges.opacity.min" :max="appearanceRanges.opacity.max" :value="surfaceOpacity"
           :disabled="backgroundPreset === 'none'"
           data-testid="appearance-opacity"
           @input="setSurfaceOpacity(($event.target as HTMLInputElement).valueAsNumber)"
@@ -120,7 +121,8 @@ function onUpload(event: Event): void {
       <label>
         <span>背景模糊度 <output>{{ surfaceBlur }} px</output></span>
         <input
-          type="range" min="0" max="32" :value="surfaceBlur"
+          type="range"
+          :min="appearanceRanges.blur.min" :max="appearanceRanges.blur.max" :value="surfaceBlur"
           :disabled="backgroundPreset === 'none'"
           data-testid="appearance-blur"
           @input="setSurfaceBlur(($event.target as HTMLInputElement).valueAsNumber)"
