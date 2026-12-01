@@ -29,10 +29,11 @@
 - 数据：软删除、快照导出与恢复。
 - 凭据：`safeStorage` 存储，主进程独占。
 - 生命周期：关窗退出或最小化到托盘（可配置）、单实例、启动补偿。
+- 后台驻留：托盘常驻、来信系统通知（可开关、可自定义音效）、开机自启（可配置）。
 
 ### 2.2 不在范围内
 
-批量发送、退订与抑制名单、Resend Inboxes、Agent 工具层与 MCP、服务端删除、DNS 自动修改、Webhook 接收、系统通知、开机自启、多 Resend 账户、多语言界面。
+批量发送、退订与抑制名单、Resend Inboxes、Agent 工具层与 MCP、服务端删除、DNS 自动修改、Webhook 接收、多 Resend 账户、多语言界面。
 
 ## 3. 系统结构
 
@@ -250,14 +251,18 @@ type Result<T> = Ok<T> | Err;
 | `identity.setDefault` | `{ id }` | `SenderIdentity[]` |
 | `identity.update` | `{ id, displayName?, replyTo? }` | `SenderIdentity` |
 | `settings.get` | — | `AppSettings` |
-| `settings.set` | `{ patch: Partial<AppSettings> }` | `AppSettings` |
+| `settings.set` | `{ patch: Partial<AppSettings>`（不含 `notifySoundPath`）`}` | `AppSettings` |
+| `settings.pickSound` | — | `{ filename } \| null`（用户取消返回 null；随 #14 落地，#12–#13 期间契约保持 31 条） |
+| `settings.soundData` | — | `{ mime, dataUri } \| null`（随 #14 落地，#12–#13 期间契约保持 31 条） |
 
 不在上表的通道一律不存在。`preload` 只暴露这些方法名，不暴露 `ipcRenderer`。
 
 三条附带约定：
 
 - `mail.list` 的 `folder` 只取 `inbox | archived | starred | trash`，全部作用于 `received_emails`。已发送与草稿走 `outbound.list`，不并入 `mail.list`——否则同一通道要返回两种行形状。
-- `AppSettings` 字段：`pollVisibleSeconds`（10–600）、`pollBackgroundSeconds`（0–1800，0 表示失焦不轮询）、`syncOnLaunch`、`dailyFullScan`、`closeToTray`。主进程按范围 clamp 后再落库。
+- `AppSettings` 字段：`pollVisibleSeconds`（10–600，默认 10）、`pollBackgroundSeconds`（0–1800，0 表示失焦不轮询；后台默认 60，见 ADR-0005 2026-12-01 修订）、`syncOnLaunch`、`dailyFullScan`、`closeToTray`、`launchOnStartup`、`notifyOnNewMail`、`notifyOnlyWhenHidden`、`notifySound`（`off`/`system`/`custom`）。主进程按范围 clamp 后再落库。
+- 通知音效的路径由主进程独占：`settings.pickSound` 打开文件对话框，在主进程保存路径并仅返回 `{ filename }` 供设置页展示，绝不暴露绝对路径；渲染进程需要播放时调 `settings.soundData` 拿 `data:` URI，或调 `settings.pickSound` 选新文件。`settings.set` 不接受路径，避免渲染进程指定任意文件（§7.2）。
+- 开机自启写注册表 `HKCU\...\Run`，值只能是当前可执行文件路径；打包前后路径不同，dev 下不启用，只在打包验收里测。
 - 入参未通过 Zod 校验时返回 `INVALID_ARGUMENT`，不进 `core/`。
 
 ### 5.1 `mail.openLink`
@@ -419,6 +424,14 @@ emptyTrash: 事务删除 DB 行 → 收集附件路径 → 后台逐个删文件
 - 删除 → 回收站可见 → 恢复 → 内容完好。
 - 清空回收站后，DB 行消失且附件文件不存在。
 - 导出后在另一路径恢复，邮件数与附件数一致。
+
+**后台驻留**
+
+- 托盘模式关窗后进程存活，托盘菜单能恢复窗口；退出模式关窗即退出。
+- 一轮同步进来 3 封新信，只弹 1 条汇总通知（不是 3 条），点击后窗口打开并定位到收件箱。
+- 通知开关关闭后不再弹；`notifyOnlyWhenHidden` 打开时窗口在前台不弹。
+- 自定义音效：选一个本地文件后能试听；文件被删除后回落 `system` 并提示，不静默失败。
+- 开机自启打开后注册表项指向当前可执行文件，关闭后被移除；仅在安装包上验收。
 
 ## 10. 待验证（阻塞项）
 

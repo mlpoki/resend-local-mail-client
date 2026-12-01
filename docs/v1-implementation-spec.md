@@ -62,7 +62,7 @@
 - **目标**：把 §5 的通道表落成共享类型 + Zod schema + 主进程注册器 + preload 白名单，并定义 `AppErrorCode`。
 - **依赖**：A-02
 - **文件**：`src/shared/ipc.ts`、`src/shared/schemas/*.ts`、`src/shared/errors.ts`、`src/preload/index.ts`、`src/main/ipc/registry.ts`、`tests/ipc/contract.test.ts`
-- **验收**：`pnpm vitest run tests/ipc/contract.test.ts` 断言 `preload` 暴露的方法名集合**恒等于** §5 表（30 条，多一个、少一个都失败）；调用表外通道抛错且 handler 未被调用；非法入参返回 `Err{code:'INVALID_ARGUMENT'}` 且 handler 未被调用；`grep -rn "ipcRenderer" src/renderer` 为空。
+- **验收**：`pnpm vitest run tests/ipc/contract.test.ts` 断言 `preload` 暴露的方法名集合**恒等于** §5 表（33 条，其中 `settings.pickSound` / `settings.soundData` 归属 #14，#12–#13 期间契约保持 31 条；多一个、少一个都失败）；调用表外通道抛错且 handler 未被调用；非法入参返回 `Err{code:'INVALID_ARGUMENT'}` 且 handler 未被调用；`grep -rn "ipcRenderer" src/renderer` 为空。
 - **阻塞**：—
 
 ### A-04 · 日志与脱敏
@@ -136,10 +136,10 @@
 - **阻塞**：—
 
 ### A-14 · 设置读写与默认值
-- **目标**：实现 `settings.get` / `settings.set`，落 `settings` 表，并给出五个字段的默认值与范围 clamp。
+- **目标**：实现 `settings.get` / `settings.set` / `settings.pickSound` / `settings.soundData`，落 `settings` 表，并给出全部字段的默认值与范围 clamp；音效路径由主进程独占。
 - **依赖**：A-03、A-06
 - **文件**：`src/main/settings.ts`、`src/main/ipc/settings.ts`、`src/shared/settings.ts`、`tests/main/settings.test.ts`
-- **验收**：`pnpm vitest run tests/main/settings.test.ts` 覆盖无记录时返回默认值、越界值被 clamp（`pollVisibleSeconds=1 → 10`、`pollBackgroundSeconds=-1 → 0`）、`patch` 只改传入字段、字段类型错误返回 `INVALID_ARGUMENT` 且不落库、重启后仍生效。
+- **验收**：`pnpm vitest run tests/main/settings.test.ts` 覆盖无记录时返回默认值（含随 #14 将 `pollBackgroundSeconds` 默认值由 `300` 调整为 `60`）、越界值被 clamp（`pollVisibleSeconds=1 → 10`、`pollBackgroundSeconds=-1 → 0`）、`patch` 只改传入字段、字段类型错误返回 `INVALID_ARGUMENT` 且不落库、重启后仍生效；`settings.set` 传 `notifySoundPath` 被拒；`pickSound` 取消返回 `null`，成功仅返回 `{ filename }` 而不暴露绝对路径给渲染进程；`soundData` 返回 `data:` URI 且不暴露绝对路径给渲染进程。
 - **阻塞**：—
 
 ### 阶段 A 出口检查（对应 §9「工程」+ §11 阶段 A 出口）
