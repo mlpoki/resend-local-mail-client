@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import AppIcon from './AppIcon.vue'
 import type { ReplyFallbackTier } from '../../shared/schemas/reply-types'
 import { formatFallbackSummary } from '../pages/compose-view'
 
@@ -22,45 +23,40 @@ const fallbackMessage = computed(() => {
   <div v-if="fallbackMessage !== null || threadUncertain" class="reply-notices">
     <p
       v-if="fallbackMessage !== null && tier !== null"
-      class="notice-box"
+      class="notice-box m3-fade-in"
       :class="{ warn: tier !== 'exact' }"
       role="status"
       data-testid="from-fallback-notice"
       :data-fallback-tier="tier"
     >
-      {{ fallbackMessage }}
+      <AppIcon :name="tier === 'exact' ? 'check' : 'warning'" />
+      <span>{{ fallbackMessage }}</span>
     </p>
     <p
       v-if="threadUncertain"
-      class="notice-box warn"
+      class="notice-box warn m3-fade-in"
       role="status"
       data-testid="thread-uncertain-notice"
     >
-      {{ threadUncertainReason || '原邮件缺少 Message-ID，回复将作为独立邮件发送，线程关系不确定。' }}
+      <AppIcon name="warning" />
+      <span>{{ threadUncertainReason || '原邮件缺少 Message-ID，回复将作为独立邮件发送，线程关系不确定。' }}</span>
     </p>
   </div>
 </template>
 
 <style scoped>
-.reply-notices {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
+.reply-notices { display: grid; gap: 6px; margin: 12px 0; }
 .notice-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
   margin: 0;
-  padding: 9px 12px;
-  border: 1px solid #c8d6f0;
-  border-radius: 8px;
-  background: #f0f5ff;
-  color: #2851a3;
+  padding: 10px 14px;
+  border-radius: var(--md-radius-panel);
+  background: var(--md-info-bg);
+  color: var(--md-info-text);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
-
-.notice-box.warn {
-  border-color: #ebd3a2;
-  background: #fff9eb;
-  color: #7a5a15;
-}
+.notice-box.warn { background: var(--md-warning-bg); color: var(--md-warning-text); }
 </style>

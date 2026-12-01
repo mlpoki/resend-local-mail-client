@@ -104,9 +104,27 @@ afterEach(() => {
   active = null
   delete (window as { api?: unknown }).api
   vi.unstubAllGlobals()
+  localStorage.clear()
 })
 
 describe('Settings page', () => {
+  it('restores background controls after a reload without sending appearance settings over IPC', async () => {
+    active = await mountSettings()
+    expect(active.query<HTMLInputElement>('appearance-opacity').disabled).toBe(true)
+    active.query('appearance-background-aurora-night').click()
+    await flush()
+    const opacity = active.query<HTMLInputElement>('appearance-opacity')
+    expect(opacity.disabled).toBe(false)
+    opacity.value = '71'
+    opacity.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(active.api.set).not.toHaveBeenCalled()
+    active.destroy()
+
+    active = await mountSettings()
+    expect(document.documentElement.dataset.background).toBe('aurora-night')
+    expect(active.query<HTMLInputElement>('appearance-opacity').value).toBe('71')
+  })
+
   it('saves polling intervals and reflects clamped values returned by main process', async () => {
     active = await mountSettings()
 

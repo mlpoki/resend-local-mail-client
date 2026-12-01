@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import AppIcon from './AppIcon.vue'
 import { syncBar } from './sync-status'
 import { useSync } from '../stores/sync'
 
@@ -77,12 +78,18 @@ watch(
 <template>
   <section
     v-if="bar !== null"
-    class="bar"
+    class="bar m3-fade-in"
     :data-tone="bar.tone"
+    :class="{ 'bar-danger': bar.credentials || bar.action === 'retry' }"
     :data-testid="`sync-${bar.tone}`"
     role="status"
     aria-live="polite"
   >
+    <AppIcon
+      :name="{
+        ok: 'check', progress: 'refresh', warning: 'warning', muted: 'info',
+      }[bar.tone] as 'check' | 'refresh' | 'warning' | 'info'"
+    />
     <div class="text">
       <p class="label" data-testid="sync-label">{{ bar.label }}</p>
       <p v-if="bar.detail !== null" class="detail" data-testid="sync-detail">{{ bar.detail }}</p>
@@ -94,7 +101,7 @@ watch(
     <button
       v-if="bar.action === 'open-domains'"
       type="button"
-      class="action"
+      class="action m3-button m3-button--text"
       data-testid="sync-open-domains"
       @click="emit('open-domains')"
     >
@@ -103,7 +110,7 @@ watch(
     <button
       v-else-if="bar.action === 'open-credentials'"
       type="button"
-      class="action"
+      class="action m3-button m3-button--text"
       data-testid="sync-open-credentials"
       @click="emit('open-credentials')"
     >
@@ -112,7 +119,7 @@ watch(
     <button
       v-else-if="bar.action === 'retry'"
       type="button"
-      class="action"
+      class="action m3-button m3-button--text"
       data-testid="sync-retry"
       @click="store.run()"
     >
@@ -127,7 +134,7 @@ watch(
 
     <button
       type="button"
-      class="run"
+      class="run m3-button"
       :disabled="store.busy.value"
       data-testid="sync-run"
       @click="store.run()"
@@ -141,86 +148,24 @@ watch(
 .bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 20px;
-  padding: 12px 16px;
-  border: 1px solid #d8dfeb;
-  border-radius: 10px;
-  background: #ffffff;
+  margin-bottom: 12px;
+  padding: 10px 16px;
+  border-radius: var(--md-radius-panel);
+  background: var(--md-neutral-bg);
+  color: var(--md-neutral-text);
 }
 
-.bar[data-tone='ok'] {
-  border-color: #bfe0c8;
-  background: #f4fcf6;
-}
+.bar[data-tone='ok'] { background: var(--md-success-bg); color: var(--md-success-text); }
+.bar[data-tone='progress'] { background: var(--md-info-bg); color: var(--md-info-text); }
+.bar[data-tone='warning'] { background: var(--md-warning-bg); color: var(--md-warning-text); }
+.bar.bar-danger { background: var(--md-danger-bg); color: var(--md-danger-text); }
 
-.bar[data-tone='progress'] {
-  border-color: #c6d0e0;
-  background: #f6f8fc;
-}
-
-.bar[data-tone='warning'] {
-  border-color: #f1d9a8;
-  background: #fff8e8;
-}
-
-.text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.label {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: #2f3a4d;
-}
-
-.detail {
-  margin: 0;
-  font-size: 12px;
-  color: #6b788f;
-}
-
-.gap {
-  margin: 2px 0 0;
-  font-size: 12px;
-  color: #8a6a1f;
-}
-
-.countdown {
-  font-size: 12px;
-  color: #8a6a1f;
-  font-variant-numeric: tabular-nums;
-}
-
-button {
-  flex: none;
-  border-radius: 7px;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.action {
-  padding: 5px 12px;
-  border: 1px solid #d9c391;
-  background: #ffffff;
-  color: #7a5a15;
-}
-
-.run {
-  padding: 5px 12px;
-  border: 1px solid #c6d0e0;
-  background: #ffffff;
-  color: #3a465c;
-}
+.text { flex: 1; min-width: 0; }
+.label { margin: 0; font-weight: 650; }
+.detail, .gap, .countdown { margin: 0; font-size: 12px; }
+.action, .run { flex: none; padding: 4px 12px; min-height: 32px; font-size: 13px; }
+.action { color: inherit; }
+.run { background: color-mix(in srgb, currentColor 10%, transparent); color: inherit; }
 </style>

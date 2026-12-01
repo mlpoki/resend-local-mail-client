@@ -131,9 +131,10 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .body-frame {
-  border: 1px solid #e3e8f1;
-  border-radius: 9px;
-  background: #ffffff;
+  border-radius: var(--md-radius-panel);
+  background: var(--md-mail-paper-bg);
+  color: var(--md-mail-paper-text);
+  color-scheme: light;
   overflow: hidden;
 }
 

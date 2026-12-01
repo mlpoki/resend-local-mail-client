@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from 'vue'
 import { SETTINGS_RANGES } from '../../shared/settings'
 import type { NotifySound } from '../../shared/schemas/settings'
+import AppearanceSettings from '../components/AppearanceSettings.vue'
 import { useSettings } from '../stores/settings'
 
 const emit = defineEmits<{
@@ -63,16 +64,15 @@ async function onSoundChange(event: Event): Promise<void> {
 
 <template>
   <section class="settings-page" data-testid="settings-page">
-    <header class="page-head">
-      <div>
-        <h2>设置</h2>
-        <p class="subtitle">同步频率、系统托盘驻留、来信桌面通知与开机自启。</p>
-      </div>
+    <header class="m3-page-head">
+      <h2>设置</h2>
     </header>
 
-    <p v-if="store.error.value !== null" class="banner error" role="alert" data-testid="settings-error">
+    <p v-if="store.error.value !== null" class="banner error m3-fade-in" role="alert" data-testid="settings-error">
       {{ store.error.value }}
     </p>
+
+    <AppearanceSettings />
 
     <section class="card">
       <h3>同步与轮询</h3>
@@ -82,6 +82,7 @@ async function onSoundChange(event: Event): Promise<void> {
           id="poll-visible"
           v-model.number="pollVisibleDraft"
           type="number"
+          class="m3-input"
           :min="SETTINGS_RANGES.pollVisibleSeconds.min"
           :max="SETTINGS_RANGES.pollVisibleSeconds.max"
           data-testid="input-poll-visible"
@@ -95,6 +96,7 @@ async function onSoundChange(event: Event): Promise<void> {
           id="poll-background"
           v-model.number="pollBackgroundDraft"
           type="number"
+          class="m3-input"
           :min="SETTINGS_RANGES.pollBackgroundSeconds.min"
           :max="SETTINGS_RANGES.pollBackgroundSeconds.max"
           data-testid="input-poll-background"
@@ -105,7 +107,7 @@ async function onSoundChange(event: Event): Promise<void> {
       <div class="actions">
         <button
           type="button"
-          class="btn primary"
+          class="m3-button m3-button--filled"
           :disabled="store.saving.value"
           data-testid="btn-save-polling"
           @click="savePolling"
@@ -184,6 +186,7 @@ async function onSoundChange(event: Event): Promise<void> {
         <label for="notify-sound">提示音效</label>
         <select
           id="notify-sound"
+          class="m3-input"
           :value="store.settings.value.notifySound"
           data-testid="select-notify-sound"
           @change="onSoundChange"
@@ -195,7 +198,7 @@ async function onSoundChange(event: Event): Promise<void> {
 
         <button
           type="button"
-          class="btn"
+          class="m3-button"
           :disabled="store.saving.value"
           data-testid="btn-pick-sound"
           @click="store.pickSound()"
@@ -205,7 +208,7 @@ async function onSoundChange(event: Event): Promise<void> {
 
         <button
           type="button"
-          class="btn"
+          class="m3-button"
           :disabled="store.settings.value.notifySound === 'off'"
           data-testid="btn-preview-sound"
           @click="store.previewSound()"
@@ -223,7 +226,7 @@ async function onSoundChange(event: Event): Promise<void> {
 
       <p
         v-if="store.soundFallbackNotice.value !== null"
-        class="banner warn"
+        class="banner warn m3-fade-in"
         role="status"
         data-testid="sound-fallback-notice"
       >
@@ -237,7 +240,7 @@ async function onSoundChange(event: Event): Promise<void> {
       <div class="actions">
         <button
           type="button"
-          class="btn"
+          class="m3-button"
           data-testid="btn-reconfigure-credentials"
           @click="emit('configure-credentials')"
         >
@@ -258,121 +261,59 @@ async function onSoundChange(event: Event): Promise<void> {
 </template>
 
 <style scoped>
-.settings-page {
-  display: grid;
-  gap: 16px;
-}
-
-.page-head h2 {
-  margin: 0 0 4px;
-  font-size: 20px;
-}
-
-.subtitle {
-  margin: 0;
-  color: #5a6b8c;
-  font-size: 13px;
-}
-
 .card {
-  display: grid;
-  gap: 10px;
-  padding: 16px;
-  border: 1px solid #d8dfeb;
-  border-radius: 10px;
-  background: #ffffff;
+  margin-top: 14px;
+  padding: 18px 20px;
+  border-radius: var(--md-radius-panel);
+  background: var(--md-surface-container-low);
 }
-
-.card h3 {
-  margin: 0 0 4px;
-  font-size: 15px;
-}
-
-.card.muted {
-  background: #f9fafc;
-}
-
-.card ul {
-  margin: 0;
-  padding-left: 18px;
-  color: #4f5d75;
-  font-size: 13px;
-  display: grid;
-  gap: 4px;
-}
-
-.field-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  font-size: 13px;
-}
-
-.field-row input,
-.field-row select {
-  padding: 6px 10px;
-  border: 1px solid #cfd7e6;
-  border-radius: 6px;
-  font-size: 13px;
-}
+.card h3 { margin: 0 0 8px; font-size: 16px; font-weight: 650; }
+.card .m3-input { background: var(--md-surface-container); }
+.card input[type='number'] { width: 94px; }
+.card ul { margin: 6px 0 0; padding-inline-start: 20px; color: var(--md-text-secondary); }
+.card li + li { margin-top: 3px; }
+.field-row, .actions, .checkbox-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; }
+.field-row label { font-weight: 600; }
 
 .checkbox-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  min-height: 42px;
+  padding-top: 8px;
+  border-top: 1px solid var(--md-hairline);
   cursor: pointer;
 }
-
-.hint {
+.checkbox-row input {
+  position: relative;
+  appearance: none;
+  flex: none;
+  width: 42px;
+  height: 24px;
   margin: 0;
-  color: #5a6b8c;
-  font-size: 12px;
-}
-
-.actions {
-  display: flex;
-  gap: 10px;
-}
-
-.btn {
-  padding: 6px 12px;
-  border: 1px solid #cfd7e6;
-  border-radius: 6px;
-  background: #ffffff;
-  color: #1d2330;
-  font-size: 13px;
+  border: 0;
+  border-radius: var(--md-radius-pill);
+  background: var(--md-surface-container-high);
   cursor: pointer;
+  transition: background-color var(--md-motion-state);
 }
+.checkbox-row input::before {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--md-text-secondary);
+  content: '';
+  transition: left var(--md-motion-state), background-color var(--md-motion-state);
+}
+.checkbox-row input:checked { background: var(--md-primary); }
+.checkbox-row input:checked::before { left: 23px; background: var(--md-on-primary); }
 
-.btn.primary {
-  border-color: #3c6bd4;
-  background: #4c7ce0;
-  color: #ffffff;
-}
-
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.banner {
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  font-size: 13px;
-}
-
-.banner.error {
-  border: 1px solid #f0b7b7;
-  background: #fff3f3;
-  color: #9e2a2b;
-}
-
-.banner.warn {
-  border: 1px solid #efd59a;
-  background: #fff9eb;
-  color: #7c5800;
-}
+.hint { margin: 6px 0 0; color: var(--md-text-secondary); font-size: 13px; }
+.field-row .hint { margin: 0; }
+.banner { margin: 10px 0; padding: 10px 14px; border-radius: var(--md-radius-panel); }
+.banner.error { background: var(--md-danger-bg); color: var(--md-danger-text); }
+.banner.warn { background: var(--md-warning-bg); color: var(--md-warning-text); }
 </style>

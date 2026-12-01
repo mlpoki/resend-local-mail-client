@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import AppIcon from './AppIcon.vue'
 import MailList from './MailList.vue'
 import { inboxEmptyTitle, inboxGuide } from './inbox-guide'
 
@@ -79,31 +80,34 @@ const showEmpty = computed(() => props.mailCount === null || props.mailCount ===
   >
     <header class="head">
       <h2 id="inbox-title">收件箱</h2>
-      <button type="button" class="link" @click="emit('configure')">凭据设置</button>
+      <button type="button" class="m3-button m3-button--text" @click="emit('configure')">凭据设置</button>
     </header>
 
     <div
       v-if="guide === 'credentials'"
-      class="guide"
+      class="guide m3-fade-in"
       role="status"
       data-testid="guide-credentials"
     >
+      <AppIcon name="warning" />
       <span>还没有配置 API Key，收件不会开始。</span>
-      <button type="button" class="action" @click="emit('configure')">去配置</button>
+      <button type="button" class="m3-button m3-button--text" @click="emit('configure')">去配置</button>
     </div>
 
     <!-- A key is present, but nothing can receive. Named precisely, with the fix. -->
     <div
       v-else-if="guide === 'receiving'"
-      class="guide"
+      class="guide m3-fade-in"
       role="status"
       data-testid="guide-receiving"
     >
+      <AppIcon name="warning" />
       <span>还没有可用的收件通道。需要一个已开启 Receiving 的域名，并加上它要求的 MX 记录。</span>
-      <button type="button" class="action" @click="emit('open-domains')">去配置域名</button>
+      <button type="button" class="m3-button m3-button--text" @click="emit('open-domains')">去配置域名</button>
     </div>
 
     <div v-if="showEmpty" class="empty" data-testid="inbox-empty">
+      <span class="empty-icon"><AppIcon name="inbox" /></span>
       <p class="empty-title">{{ emptyTitle }}</p>
       <!-- ADR-0001 consequence: this line must be explicit, not left blank. -->
       <p class="empty-note">不展示 Resend 的 Inbox，收件只走 Catch-all。</p>
@@ -122,82 +126,43 @@ const showEmpty = computed(() => props.mailCount === null || props.mailCount ===
 </template>
 
 <style scoped>
-.inbox {
-  background: #ffffff;
-  border: 1px solid #d8dfeb;
-  border-radius: 12px;
-  padding: 22px 24px;
-}
-
-.head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-h2 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-}
-
-.link {
-  border: 0;
-  background: none;
-  padding: 0;
-  color: #4c7ce0;
-  font-size: 13px;
-  cursor: pointer;
-}
+.head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+h2 { margin: 0; font-size: 24px; line-height: 1.25; font-weight: 650; }
 
 .guide {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   margin-top: 16px;
-  padding: 11px 14px;
-  border: 1px solid #f1d9a8;
-  border-radius: 9px;
-  background: #fff8e8;
-  color: #7a5a15;
-  font-size: 13px;
+  padding: 10px 14px;
+  border-radius: var(--md-radius-panel);
+  background: var(--md-warning-bg);
+  color: var(--md-warning-text);
 }
 
-.action {
-  flex: none;
-  border: 1px solid #d9c391;
-  border-radius: 7px;
-  padding: 6px 14px;
-  background: #ffffff;
-  color: #7a5a15;
-  font-size: 13px;
-  cursor: pointer;
-}
+.guide > span { flex: 1; }
+.guide button { flex: none; color: inherit; }
 
 .empty {
-  margin-top: 28px;
-  padding: 40px 20px;
-  border: 1px dashed #d8dfeb;
-  border-radius: 10px;
+  display: grid;
+  justify-items: center;
+  padding: 40px 20px 48px;
   text-align: center;
 }
 
-.empty-title {
-  margin: 0;
-  font-size: 15px;
-  color: #46536a;
+.empty-icon {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  margin-bottom: 14px;
+  border-radius: var(--md-radius-panel);
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
 }
 
-.empty-note {
-  margin: 8px 0 0;
-  font-size: 12px;
-  color: #7d889c;
-}
-
-/* The list brings its own card; this only gives it room below the guide bars. */
-.mail {
-  margin-top: 18px;
-}
+.empty-icon .app-icon { width: 25px; height: 25px; }
+.empty-title { margin: 0; font-size: 16px; font-weight: 600; }
+.empty-note { margin: 6px 0 0; color: var(--md-text-muted); }
+.mail { margin-top: 12px; }
 </style>

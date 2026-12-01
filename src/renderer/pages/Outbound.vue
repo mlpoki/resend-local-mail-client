@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import type { OutboundUnknownDecision } from '../../shared/schemas/outbound'
 import type { OutboundEmail } from '../../shared/schemas/outbound-types'
+import AppIcon from '../components/AppIcon.vue'
 import { describeCode } from '../lib/api'
 import { useOutbound } from '../stores/outbound'
 import {
@@ -15,8 +16,7 @@ import {
 /**
  * Sent & Outbound records page (C-08).
  *
- * Keeps layout minimal (visual polish is deferred to #14.5) while enforcing
- * every domain distinction from `CONTEXT.md`:
+ * Preserves the domain distinctions from `CONTEXT.md`:
  * - Accepted time and delivery time live in separate columns (`未知` when no event).
  * - Manual acceptance renders as 「接受（人工确认）」, distinct from real acceptance.
  * - Both `unknown` resolutions (`resend` and `accept`) require explicit two-step confirmation.
@@ -69,29 +69,30 @@ function confirmMessage(decision: OutboundUnknownDecision): string {
 
 <template>
   <section class="outbound-page" data-testid="outbound-page">
-    <header class="page-head">
+    <header class="m3-page-head">
       <div>
         <h2>已发送</h2>
-        <p class="subtitle">草稿、发送结果与人工处置记录</p>
+        <p>草稿、发送结果与人工处置记录</p>
       </div>
       <button
         type="button"
-        class="btn-secondary"
+        class="m3-button"
         data-testid="outbound-refresh"
         :disabled="outbound.loading.value"
         @click="outbound.refresh()"
       >
+        <AppIcon name="refresh" />
         {{ outbound.loading.value ? '刷新中…' : '刷新' }}
       </button>
     </header>
 
-    <p v-if="outbound.error.value !== null" class="banner-error" data-testid="outbound-list-error">
+    <p v-if="outbound.error.value !== null" class="banner-error m3-fade-in" data-testid="outbound-list-error">
       {{ describeCode(outbound.error.value.code) }}
     </p>
 
     <p
       v-if="outbound.resolveError.value !== null"
-      class="banner-error"
+      class="banner-error m3-fade-in"
       data-testid="outbound-resolve-error"
     >
       {{ outbound.resolveError.value }}
@@ -129,8 +130,8 @@ function confirmMessage(decision: OutboundUnknownDecision): string {
           </div>
 
           <div class="row-parties">
-            <span data-testid="outbound-from">发件：{{ formatSenderAddress(row) }}</span>
-            <span data-testid="outbound-to">收件：{{ formatRecipients(row) }}</span>
+            <span data-testid="outbound-from">发件：<span class="m3-mono">{{ formatSenderAddress(row) }}</span></span>
+            <span data-testid="outbound-to">收件：<span class="m3-mono">{{ formatRecipients(row) }}</span></span>
           </div>
 
           <div class="row-times">
@@ -150,7 +151,7 @@ function confirmMessage(decision: OutboundUnknownDecision): string {
             class="row-error"
             data-testid="outbound-error"
           >
-            {{ row.errorCode ? `[${row.errorCode}] ` : '' }}{{ row.errorMessage ?? '' }}
+            <code v-if="row.errorCode">[{{ row.errorCode }}] </code>{{ row.errorMessage ?? '' }}
           </p>
         </div>
 
@@ -158,7 +159,7 @@ function confirmMessage(decision: OutboundUnknownDecision): string {
           <button
             v-if="row.status === 'draft'"
             type="button"
-            class="btn-secondary"
+            class="m3-button"
             data-testid="outbound-resume-draft"
             @click="emit('open-draft', { id: row.id })"
           >
@@ -168,7 +169,7 @@ function confirmMessage(decision: OutboundUnknownDecision): string {
           <template v-if="row.status === 'unknown'">
             <button
               type="button"
-              class="btn-secondary"
+              class="m3-button unknown-action"
               data-testid="outbound-action-resend"
               :disabled="outbound.resolvingId.value === row.id"
               @click="requestConfirm(row.id, 'resend')"
@@ -177,7 +178,7 @@ function confirmMessage(decision: OutboundUnknownDecision): string {
             </button>
             <button
               type="button"
-              class="btn-secondary"
+              class="m3-button unknown-action"
               data-testid="outbound-action-accept"
               :disabled="outbound.resolvingId.value === row.id"
               @click="requestConfirm(row.id, 'accept')"
@@ -189,14 +190,14 @@ function confirmMessage(decision: OutboundUnknownDecision): string {
 
         <div
           v-if="isConfirming(row) && pendingConfirm !== null"
-          class="confirm-box"
+          class="confirm-box m3-fade-in"
           data-testid="outbound-confirm-dialog"
         >
           <p class="confirm-text">{{ confirmMessage(pendingConfirm.decision) }}</p>
           <div class="confirm-actions">
             <button
               type="button"
-              class="btn-primary"
+              class="m3-button m3-button--filled"
               data-testid="outbound-confirm-submit"
               :disabled="outbound.resolvingId.value === row.id"
               @click="submitConfirm()"
@@ -205,7 +206,7 @@ function confirmMessage(decision: OutboundUnknownDecision): string {
             </button>
             <button
               type="button"
-              class="btn-secondary"
+              class="m3-button m3-button--text"
               data-testid="outbound-confirm-cancel"
               :disabled="outbound.resolvingId.value === row.id"
               @click="cancelConfirm()"
@@ -220,7 +221,7 @@ function confirmMessage(decision: OutboundUnknownDecision): string {
     <div v-if="outbound.nextCursor.value !== null" class="pager">
       <button
         type="button"
-        class="btn-secondary"
+        class="m3-button"
         data-testid="outbound-load-more"
         :disabled="outbound.loadingMore.value"
         @click="outbound.loadMore()"
@@ -232,184 +233,68 @@ function confirmMessage(decision: OutboundUnknownDecision): string {
 </template>
 
 <style scoped>
-.outbound-page {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.page-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.page-head h2 {
-  margin: 0;
-  font-size: 20px;
-}
-
-.subtitle {
-  margin: 4px 0 0;
-  color: #5a6b8c;
-  font-size: 13px;
-}
-
 .banner-error {
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px solid #e7b5b5;
-  border-radius: 8px;
-  background: #fdf2f2;
-  color: #9e2a2b;
-  font-size: 13px;
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: var(--md-radius-input);
+  background: var(--md-danger-bg);
+  color: var(--md-danger-text);
 }
-
-.empty-state {
-  padding: 32px;
-  border: 1px dashed #d8dfeb;
-  border-radius: 10px;
-  text-align: center;
-  color: #5a6b8c;
-  font-size: 14px;
-}
-
-.outbound-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
+.empty-state { padding: 36px 20px; text-align: center; color: var(--md-text-muted); }
+.outbound-list { margin: 0; padding: 0; list-style: none; }
 .outbound-row {
-  padding: 14px 16px;
-  border: 1px solid #d8dfeb;
-  border-radius: 10px;
-  background: #ffffff;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 18px;
+  padding: 13px 4px;
+  border-top: 1px solid var(--md-hairline);
+  transition: background-color var(--md-motion-state);
 }
+.outbound-row:hover { background: var(--md-surface-container-low); }
+.row-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.subject { font-weight: 650; overflow-wrap: anywhere; }
+.status-badge {
+  padding: 2px 9px;
+  border-radius: var(--md-radius-pill);
+  background: var(--md-neutral-bg);
+  color: var(--md-neutral-text);
+  font-size: 12px;
+  font-weight: 650;
+}
+.status-badge[data-status-kind='accepted'] { background: var(--md-success-bg); color: var(--md-success-text); }
+.status-badge:is([data-status-kind='manual_accepted'], [data-status-kind='sending']) { background: var(--md-info-bg); color: var(--md-info-text); }
+.status-badge[data-status-kind='unknown'] { background: var(--md-warning-bg); color: var(--md-warning-text); }
+.status-badge[data-status-kind='failed'] { background: var(--md-danger-bg); color: var(--md-danger-text); }
 
-.row-top {
+.row-parties { display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 5px; color: var(--md-text-secondary); font-size: 13px; overflow-wrap: anywhere; }
+.row-parties > span { min-width: 0; }
+.row-times {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  max-width: 460px;
+  margin-top: 6px;
+  color: var(--md-text-muted);
+  font-size: 12px;
+}
+.row-error { margin: 8px 0 0; color: var(--md-danger-text); font-size: 13px; overflow-wrap: anywhere; }
+.row-actions:empty { display: none; }
+.row-actions, .confirm-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.unknown-action { background: var(--md-warning-bg); color: var(--md-warning-text); }
+.confirm-box {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  grid-column: 1 / -1;
+  padding: 10px 14px;
+  border-radius: var(--md-radius-panel);
+  background: var(--md-warning-bg);
+  color: var(--md-warning-text);
 }
-
-.subject {
-  font-size: 15px;
-}
-
-.status-badge {
-  padding: 2px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  border: 1px solid #d8dfeb;
-  background: #f5f7fb;
-}
-
-.status-badge[data-status-kind='accepted'] {
-  border-color: #bfe0c8;
-  background: #f0fbf3;
-  color: #2f6b45;
-}
-
-.status-badge[data-status-kind='manual_accepted'] {
-  border-color: #c8d6f0;
-  background: #f0f5ff;
-  color: #2851a3;
-}
-
-.status-badge[data-status-kind='unknown'] {
-  border-color: #ebd3a2;
-  background: #fff9eb;
-  color: #8a5a00;
-}
-
-.status-badge[data-status-kind='failed'] {
-  border-color: #e7b5b5;
-  background: #fdf2f2;
-  color: #9e2a2b;
-}
-
-.row-parties {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  color: #46546d;
-  font-size: 13px;
-}
-
-.row-times {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  color: #46546d;
-  font-size: 13px;
-}
-
-.row-error {
-  margin: 0;
-  color: #9e2a2b;
-  font-size: 12px;
-}
-
-.row-actions,
-.confirm-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.confirm-box {
-  padding: 10px 12px;
-  border: 1px solid #ebd3a2;
-  border-radius: 8px;
-  background: #fffaf0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.confirm-text {
-  margin: 0;
-  font-size: 13px;
-  color: #6b4600;
-}
-
-.btn-primary,
-.btn-secondary {
-  padding: 6px 12px;
-  border-radius: 6px;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.btn-primary {
-  border: 1px solid #3c6bd4;
-  background: #4c7ce0;
-  color: #ffffff;
-}
-
-.btn-secondary {
-  border: 1px solid #d8dfeb;
-  background: #ffffff;
-  color: #1d2330;
-}
-
-.btn-primary:disabled,
-.btn-secondary:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.pager {
-  display: flex;
-  justify-content: center;
-}
+.confirm-text { margin: 0; }
+.confirm-actions { flex: none; }
+.confirm-actions .m3-button--text { color: inherit; }
+.pager { margin-top: 16px; text-align: center; }
 </style>

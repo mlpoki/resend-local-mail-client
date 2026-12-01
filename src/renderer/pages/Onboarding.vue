@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import AppIcon from '../components/AppIcon.vue'
 import { describeFailure } from '../lib/api'
 import { useCredentials } from '../stores/credentials'
 
@@ -54,8 +55,8 @@ function skip(): void {
 
 <template>
   <main class="onboarding" aria-labelledby="onboarding-title">
-    <form class="card" novalidate @submit.prevent="submit">
-      <p class="eyebrow">首次启动</p>
+    <div class="brand"><AppIcon name="mail" /> Resend Local Mail</div>
+    <form class="card m3-workspace" novalidate @submit.prevent="submit">
       <h1 id="onboarding-title">连接你的 Resend 账户</h1>
       <p class="lede">
         粘贴一个 Resend API Key。它交给 Windows 的密钥保护（DPAPI）保存，只留在主进程，
@@ -66,7 +67,7 @@ function skip(): void {
       <input
         id="api-key"
         v-model="apiKey"
-        class="input"
+        class="input m3-input m3-mono"
         type="password"
         autocomplete="off"
         spellcheck="false"
@@ -79,15 +80,15 @@ function skip(): void {
         在 Resend 控制台 <code>API Keys</code> 页面创建，需要 Domains 读取权限。
       </p>
 
-      <p v-if="errorMessage !== null" class="error" role="alert" data-testid="onboarding-error">
+      <p v-if="errorMessage !== null" class="error m3-fade-in" role="alert" data-testid="onboarding-error">
         {{ errorMessage }}
       </p>
 
       <div class="actions">
-        <button type="submit" class="primary" :disabled="submitting">
+        <button type="submit" class="primary m3-button m3-button--filled" :disabled="submitting">
           {{ submitting ? '正在验证…' : '验证并保存' }}
         </button>
-        <button type="button" class="secondary" :disabled="submitting" @click="skip">
+        <button type="button" class="secondary m3-button m3-button--text" :disabled="submitting" @click="skip">
           稍后再说
         </button>
       </div>
@@ -98,125 +99,39 @@ function skip(): void {
 <style scoped>
 .onboarding {
   display: grid;
-  place-items: center;
+  justify-items: center;
+  align-content: center;
+  gap: 24px;
   min-height: 100vh;
-  padding: 40px 24px;
-  background: #f6f7fb;
-  color: #1d2330;
+  padding: 60px 20px;
 }
-
-.card {
-  width: min(560px, 100%);
-  background: #ffffff;
-  border: 1px solid #d8dfeb;
-  border-radius: 14px;
-  padding: 36px 40px;
-  box-shadow: 0 1px 0 #e7ecf4;
-}
-
-.eyebrow {
-  margin: 0 0 8px;
-  color: #5a6b8c;
-  font-size: 13px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-h1 {
-  margin: 0;
-  font-size: 26px;
-  font-weight: 600;
-}
-
-.lede {
-  margin: 12px 0 28px;
-  color: #4b566b;
-  font-size: 14px;
-  line-height: 1.7;
-}
-
-.field {
-  display: block;
-  margin-bottom: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  color: #3a465c;
-}
-
-.input {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 11px 14px;
-  border: 1px solid #c6d0e0;
-  border-radius: 8px;
-  font-family: ui-monospace, 'Cascadia Mono', monospace;
-  font-size: 14px;
-  background: #fbfcfe;
-}
-
-.input:focus {
-  outline: 2px solid #4c7ce0;
-  outline-offset: 1px;
-  border-color: #4c7ce0;
-}
-
-.input[aria-invalid='true'] {
-  border-color: #d1483f;
-}
-
-.hint {
-  margin: 8px 0 0;
-  color: #6b788f;
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.error {
-  margin: 16px 0 0;
-  padding: 10px 14px;
-  border-radius: 8px;
-  background: #fdecea;
-  border: 1px solid #f3c0bb;
-  color: #a3342b;
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.actions {
+.brand {
   display: flex;
-  gap: 12px;
-  margin-top: 28px;
+  align-items: center;
+  gap: 8px;
+  color: var(--md-text-primary);
+  font-size: 16px;
+  font-weight: 650;
 }
-
-button {
-  border-radius: 8px;
-  padding: 10px 20px;
-  font-size: 14px;
-  cursor: pointer;
+.brand .app-icon {
+  box-sizing: content-box;
+  padding: 8px;
+  border-radius: var(--md-radius-input);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
 }
-
-button:disabled {
-  cursor: progress;
-  opacity: 0.6;
-}
-
-.primary {
-  border: 1px solid #3a63bd;
-  background: #4c7ce0;
-  color: #ffffff;
-  font-weight: 600;
-}
-
-.secondary {
-  border: 1px solid #c6d0e0;
-  background: #ffffff;
-  color: #3a465c;
-}
-
-code {
-  background: #f0f4fa;
-  border-radius: 4px;
-  padding: 1px 5px;
-  font-size: 12px;
+.card { width: min(100%, 510px); padding: 30px; }
+h1 { margin: 0 0 8px; font-size: 26px; line-height: 1.3; font-weight: 650; }
+.lede { margin: 0 0 20px; color: var(--md-text-secondary); }
+.field { display: block; margin-bottom: 6px; font-weight: 650; }
+.input { width: 100%; }
+.hint { margin: 6px 0 0; color: var(--md-text-muted); font-size: 13px; }
+.actions { display: flex; align-items: center; gap: 8px; margin-top: 18px; }
+.error {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border-radius: var(--md-radius-input);
+  background: var(--md-danger-bg);
+  color: var(--md-danger-text);
 }
 </style>

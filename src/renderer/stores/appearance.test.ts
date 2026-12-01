@@ -1,0 +1,30 @@
+// @vitest-environment jsdom
+import { expect, it, vi } from 'vitest'
+
+it('follows the live system theme until the user chooses a persistent override', async () => {
+  const system = new EventTarget() as MediaQueryList
+  Object.defineProperty(system, 'matches', { value: true, writable: true })
+  vi.stubGlobal('matchMedia', () => system)
+
+  try {
+    const { useAppearance } = await import('./appearance')
+    const appearance = useAppearance()
+    expect(document.documentElement.dataset.theme).toBe('dark')
+
+    appearance.toggleTheme()
+    expect(document.documentElement.dataset.theme).toBe('light')
+    expect(localStorage.getItem('themeMode')).toBe('light')
+
+    system.dispatchEvent(Object.assign(new Event('change'), { matches: true }))
+    expect(document.documentElement.dataset.theme).toBe('light')
+
+    appearance.setThemeMode('system')
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    Object.defineProperty(system, 'matches', { value: false })
+    system.dispatchEvent(Object.assign(new Event('change'), { matches: false }))
+    expect(document.documentElement.dataset.theme).toBe('light')
+  } finally {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  }
+})

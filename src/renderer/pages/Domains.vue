@@ -89,26 +89,26 @@ function cancelDelete(): void {
 </script>
 
 <template>
-  <section class="domains" aria-labelledby="domains-title">
-    <header class="head">
+  <section class="domains m3-management" aria-labelledby="domains-title">
+    <header class="head m3-page-head">
       <div>
         <h2 id="domains-title">域名</h2>
         <p class="hint">
           这里的域名是 Resend 服务端域名的本地镜像。DNS 记录由 Resend 给出，本应用不会自动修改 DNS。
         </p>
       </div>
-      <button type="button" class="link" :disabled="store.loading.value" @click="store.refresh()">
+      <button type="button" class="link m3-button" :disabled="store.loading.value" @click="store.refresh()">
         {{ store.loading.value ? '刷新中…' : '刷新' }}
       </button>
     </header>
 
     <!-- Read failure: keep the last good list, say what happened. -->
-    <p v-if="store.error.value !== null" class="error" role="alert" data-testid="domain-error">
+    <p v-if="store.error.value !== null" class="error m3-fade-in" role="alert" data-testid="domain-error">
       {{ describeCode(store.error.value.code) }}
       <button
         v-if="store.error.value.code === 'AUTH_INVALID'"
         type="button"
-        class="inline-link"
+        class="inline-link m3-button m3-button--text"
         @click="emit('configure-credentials')"
       >
         去填 Key
@@ -122,7 +122,7 @@ function cancelDelete(): void {
         <input
           id="domain-name"
           v-model="domainName"
-          class="input"
+          class="input m3-input m3-mono"
           type="text"
           autocomplete="off"
           spellcheck="false"
@@ -130,7 +130,7 @@ function cancelDelete(): void {
           :disabled="creating"
           :aria-invalid="store.createError.value !== null"
         />
-        <button type="submit" class="primary" :disabled="creating || domainName.trim().length === 0">
+        <button type="submit" class="primary m3-button m3-button--filled" :disabled="creating || domainName.trim().length === 0">
           {{ creating ? '创建中…' : '创建' }}
         </button>
       </div>
@@ -138,7 +138,7 @@ function cancelDelete(): void {
         创建时会同时开启发送与收件（Receiving），这样 MX 记录会立刻出现在下方。
       </p>
       <!-- A-10: a rejected name shows Resend own words, not a paraphrase. -->
-      <p v-if="store.createError.value !== null" class="error" role="alert" data-testid="create-error">
+      <p v-if="store.createError.value !== null" class="error m3-fade-in" role="alert" data-testid="create-error">
         {{ store.createError.value }}
       </p>
     </form>
@@ -153,7 +153,7 @@ function cancelDelete(): void {
     <ul v-else class="list">
       <li v-for="domain in rows" :key="domain.id" class="row" :data-domain="domain.name">
         <div class="row-head">
-          <button type="button" class="row-title" @click="toggle(domain)">
+          <button type="button" class="row-title" :aria-expanded="expandedId === domain.id" @click="toggle(domain)">
             <span class="name">{{ domain.name }}</span>
             <span class="badge" :data-tone="statusTone(domain.status)">
               {{ describeStatus(domain.status) }}
@@ -168,7 +168,7 @@ function cancelDelete(): void {
 
             <button
               type="button"
-              class="action"
+              class="action m3-button"
               :disabled="store.verifyingId.value === domain.id"
               data-testid="verify-button"
               @click="verify(domain)"
@@ -177,7 +177,7 @@ function cancelDelete(): void {
             </button>
             <button
               type="button"
-              class="action danger"
+              class="action danger m3-button m3-button--danger"
               data-testid="delete-button"
               @click="requestDelete(domain)"
             >
@@ -195,7 +195,7 @@ function cancelDelete(): void {
         <!-- Verification failure: Resend's own words, verbatim. -->
         <p
           v-if="store.verifyErrorFor(domain.id) !== null"
-          class="error"
+          class="error m3-fade-in"
           role="alert"
           data-testid="verify-error"
         >
@@ -247,13 +247,13 @@ function cancelDelete(): void {
     </ul>
 
     <!-- Destructive confirmation -->
-    <div v-if="pendingDelete !== null" class="confirm" role="alertdialog" data-testid="delete-confirm">
+    <div v-if="pendingDelete !== null" class="confirm m3-fade-in" role="alertdialog" data-testid="delete-confirm">
       <p class="confirm-text">{{ deleteConfirmationText(pendingDelete) }}</p>
       <div class="confirm-actions">
-        <button type="button" class="secondary" data-testid="delete-cancel" @click="cancelDelete">
+        <button type="button" class="secondary m3-button m3-button--text" data-testid="delete-cancel" @click="cancelDelete">
           取消
         </button>
-        <button type="button" class="danger" data-testid="delete-confirmed" disabled>
+        <button type="button" class="danger m3-button m3-button--danger" data-testid="delete-confirmed" disabled>
           确认删除（本版本暂不提供）
         </button>
       </div>
@@ -265,334 +265,54 @@ function cancelDelete(): void {
 </template>
 
 <style scoped>
-.domains {
-  background: #ffffff;
-  border: 1px solid #d8dfeb;
-  border-radius: 12px;
-  padding: 22px 24px;
-  color: #1d2330;
-}
-
-.head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
-}
-
-h2 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-}
-
-.hint {
-  margin: 6px 0 0;
-  color: #6b788f;
-  font-size: 12px;
-  line-height: 1.7;
-}
-
-.link {
-  flex: none;
+.create-row { display: flex; align-items: center; gap: 10px; }
+.create-row .input { flex: 1; }
+.row-title {
+  padding: 4px 8px;
   border: 0;
-  background: none;
-  padding: 0;
-  color: #4c7ce0;
-  font-size: 13px;
+  border-radius: var(--md-radius-input);
+  background: transparent;
   cursor: pointer;
 }
-
-.inline-link {
-  border: 0;
-  background: none;
-  padding: 0 0 0 6px;
-  color: inherit;
-  font-size: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.create {
-  margin-top: 20px;
-  padding: 16px 18px;
-  border: 1px solid #e3e8f1;
-  border-radius: 10px;
-  background: #fbfcfe;
-}
-
-.field {
-  display: block;
-  margin-bottom: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  color: #3a465c;
-}
-
-.create-row {
-  display: flex;
-  gap: 10px;
-}
-
-.input {
-  flex: 1;
-  min-width: 0;
-  padding: 9px 12px;
-  border: 1px solid #c6d0e0;
-  border-radius: 8px;
-  font-size: 14px;
-  background: #ffffff;
-}
-
-.input[aria-invalid='true'] {
-  border-color: #d1483f;
-}
-
-button {
-  border-radius: 8px;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.primary {
-  flex: none;
-  padding: 9px 18px;
-  border: 1px solid #3a63bd;
-  background: #4c7ce0;
-  color: #ffffff;
-  font-weight: 600;
-}
-
-.secondary {
-  padding: 8px 16px;
-  border: 1px solid #c6d0e0;
-  background: #ffffff;
-  color: #3a465c;
-}
-
-.error {
-  margin: 12px 0 0;
-  padding: 10px 14px;
-  border: 1px solid #f3c0bb;
-  border-radius: 8px;
-  background: #fdecea;
-  color: #a3342b;
-  font-size: 13px;
-  line-height: 1.6;
-}
+.row-title:hover, .row-title[aria-expanded='true'] { background: var(--md-surface-container-low); }
 
 .notice {
-  margin: 12px 0 0;
-  padding: 10px 14px;
-  border: 1px solid #f1d9a8;
-  border-radius: 8px;
-  background: #fff8e8;
-  color: #7a5a15;
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.empty {
-  margin-top: 24px;
-  padding: 34px 20px;
-  border: 1px dashed #d8dfeb;
-  border-radius: 10px;
-  text-align: center;
-}
-
-.empty-title {
-  margin: 0;
-  font-size: 15px;
-  color: #46536a;
-}
-
-.empty-note {
   margin: 8px 0 0;
-  font-size: 12px;
-  color: #7d889c;
-}
-
-.list {
-  list-style: none;
-  margin: 20px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.row {
-  border: 1px solid #e3e8f1;
-  border-radius: 10px;
-  padding: 14px 16px;
-}
-
-.row-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.row-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border: 0;
-  background: none;
-  padding: 0;
-  cursor: pointer;
-}
-
-.name {
-  font-family: ui-monospace, 'Cascadia Mono', monospace;
-  font-size: 14px;
-  font-weight: 600;
-  color: #1d2330;
-}
-
-.badge,
-.cap {
-  padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid #d8dfeb;
-  background: #ffffff;
-  font-size: 11px;
-  color: #5a6b8c;
-}
-
-.badge[data-tone='ok'],
-td[data-tone='ok'] {
-  border-color: #bfe0c8;
-  background: #f0fbf3;
-  color: #2f6b45;
-}
-
-.badge[data-tone='waiting'],
-td[data-tone='waiting'] {
-  border-color: #f1d9a8;
-  background: #fff8e8;
-  color: #7a5a15;
-}
-
-.badge[data-tone='danger'] {
-  border-color: #f3c0bb;
-  background: #fdecea;
-  color: #a3342b;
-}
-
-.cap {
-  border-color: #bfe0c8;
-  background: #f0fbf3;
-  color: #2f6b45;
-}
-
-.cap-off {
-  border-color: #f1d9a8;
-  background: #fff8e8;
-  color: #7a5a15;
-}
-
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.action {
-  padding: 6px 12px;
-  border: 1px solid #c6d0e0;
-  background: #ffffff;
-  color: #3a465c;
-}
-
-.action.danger {
-  border-color: #e3a9a4;
-  color: #a3342b;
-}
-
-.meta {
-  display: flex;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin: 10px 0 0;
-  font-size: 12px;
-  color: #7d889c;
+  padding: 8px 12px;
+  border-radius: var(--md-radius-input);
+  background: var(--md-warning-bg);
+  color: var(--md-warning-text);
+  font-size: 13px;
 }
 
 .records {
-  margin-top: 14px;
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: var(--md-radius-panel);
+  background: var(--md-surface-container-low);
   overflow-x: auto;
 }
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-}
-
-caption {
-  text-align: left;
-  padding-bottom: 8px;
-  color: #5a6b8c;
-  font-size: 12px;
-}
-
-th,
-td {
-  border: 1px solid #e8edf5;
-  padding: 7px 9px;
-  text-align: left;
-  vertical-align: top;
-}
-
-th {
-  background: #f6f8fc;
-  font-weight: 600;
-  color: #46536a;
-}
-
-.mono {
-  font-family: ui-monospace, 'Cascadia Mono', monospace;
-  word-break: break-all;
-}
-
-.value {
-  max-width: 320px;
-}
+.records table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.records caption { padding: 0 0 8px; text-align: start; font-weight: 650; }
+.records thead { background: var(--md-surface-container); }
+.records th, .records td { padding: 8px; text-align: start; vertical-align: top; }
+.records td { border-top: 1px solid var(--md-hairline); }
+.records th:first-child { border-start-start-radius: 8px; }
+.records th:last-child { border-start-end-radius: 8px; }
+.records th, .records td[data-tone] { white-space: nowrap; }
+.records td[data-tone='ok'] { color: var(--md-success-text); }
+.records td[data-tone='waiting'] { color: var(--md-warning-text); }
+.mono { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.value { max-width: 390px; }
 
 .confirm {
-  margin-top: 20px;
-  padding: 16px 18px;
-  border: 1px solid #e3a9a4;
-  border-radius: 10px;
-  background: #fdf4f3;
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: var(--md-radius-panel);
+  background: var(--md-danger-bg);
+  color: var(--md-danger-text);
 }
-
-.confirm-text {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.7;
-  color: #8d2f27;
-}
-
-.confirm-actions {
-  display: flex;
-  gap: 10px;
-  margin-top: 14px;
-}
-
-.danger {
-  padding: 8px 16px;
-  border: 1px solid #d1483f;
-  background: #d1483f;
-  color: #ffffff;
-}
+.confirm-text { margin: 0 0 8px; font-weight: 650; overflow-wrap: anywhere; }
+.confirm-actions { display: flex; gap: 8px; }
+.confirm-actions button { color: inherit; }
 </style>

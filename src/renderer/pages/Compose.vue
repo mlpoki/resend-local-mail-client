@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import type { OutboundDraftResult, OutboundEmail, OutboundSendResult } from '../../shared/schemas/outbound-types'
 import type { ReplyFallbackTier, ReplyPrepareResult } from '../../shared/schemas/reply-types'
+import AppIcon from '../components/AppIcon.vue'
 import FromFallbackNotice from '../components/FromFallbackNotice.vue'
 import MailBodyFrame from '../components/MailBodyFrame.vue'
 import RichTextEditor from '../components/RichTextEditor.vue'
@@ -282,19 +283,16 @@ async function sendMail(): Promise<void> {
 
 <template>
   <section class="compose-page" data-testid="compose-page">
-    <header class="compose-head">
-      <div>
-        <h2>{{ replyEmailId ? '回复邮件' : initialDraft ? '编辑草稿' : '写信' }}</h2>
-      </div>
-      <div class="head-actions">
-        <button type="button" class="btn-secondary" data-testid="compose-close" @click="emit('close')">
-          返回
-        </button>
-      </div>
+    <header class="m3-page-head">
+      <h2>{{ replyEmailId ? '回复邮件' : initialDraft ? '编辑草稿' : '写信' }}</h2>
+      <button type="button" class="m3-button m3-button--text" data-testid="compose-close" @click="emit('close')">
+        <AppIcon name="back" />
+        返回
+      </button>
     </header>
 
     <p v-if="loading" class="state-line" data-testid="compose-loading">正在准备写信数据…</p>
-    <p v-else-if="loadError !== null" class="banner-error" role="alert" data-testid="compose-load-error">
+    <p v-else-if="loadError !== null" class="banner-error m3-fade-in" role="alert" data-testid="compose-load-error">
       {{ loadError }}
     </p>
 
@@ -313,7 +311,7 @@ async function sendMail(): Promise<void> {
         <select
           id="compose-from-select"
           v-model="fromAddress"
-          class="input"
+          class="m3-input m3-mono"
           data-testid="compose-from"
         >
           <option v-if="fromOptions.length === 0" value="">（暂无发件身份）</option>
@@ -330,7 +328,7 @@ async function sendMail(): Promise<void> {
           {{ fromCapability.reason }}
           <button
             type="button"
-            class="link-btn"
+            class="m3-button m3-button--text"
             data-testid="compose-go-domains"
             @click="emit('open-domains')"
           >
@@ -344,7 +342,7 @@ async function sendMail(): Promise<void> {
           <label for="compose-to-input">收件人 (To)</label>
           <button
             type="button"
-            class="link-btn"
+            class="m3-button m3-button--text"
             data-testid="compose-toggle-cc-bcc"
             @click="showCcBcc = !showCcBcc"
           >
@@ -355,7 +353,7 @@ async function sendMail(): Promise<void> {
           id="compose-to-input"
           v-model="toInput"
           type="text"
-          class="input"
+          class="m3-input m3-mono"
           placeholder="多个地址可用逗号或空格分隔"
           data-testid="compose-to"
           @blur="touchedTo = true"
@@ -372,7 +370,7 @@ async function sendMail(): Promise<void> {
             id="compose-cc-input"
             v-model="ccInput"
             type="text"
-            class="input"
+            class="m3-input m3-mono"
             placeholder="可选，多个地址用逗号分隔"
             data-testid="compose-cc"
             @blur="touchedCc = true"
@@ -388,7 +386,7 @@ async function sendMail(): Promise<void> {
             id="compose-bcc-input"
             v-model="bccInput"
             type="text"
-            class="input"
+            class="m3-input m3-mono"
             placeholder="可选，多个地址用逗号分隔"
             data-testid="compose-bcc"
             @blur="touchedBcc = true"
@@ -405,7 +403,7 @@ async function sendMail(): Promise<void> {
           id="compose-subject-input"
           v-model="subject"
           type="text"
-          class="input"
+          class="m3-input"
           placeholder="邮件主题"
           data-testid="compose-subject"
         />
@@ -416,7 +414,7 @@ async function sendMail(): Promise<void> {
           <span>正文</span>
           <button
             type="button"
-            class="btn-secondary"
+            class="m3-button"
             data-testid="compose-toggle-preview"
             @click="previewOpen = !previewOpen"
           >
@@ -428,7 +426,7 @@ async function sendMail(): Promise<void> {
 
       <section
         v-if="previewOpen"
-        class="preview-box"
+        class="preview-box m3-fade-in"
         data-testid="compose-preview"
         :data-serialized-html="serialized.html"
       >
@@ -447,17 +445,17 @@ async function sendMail(): Promise<void> {
         </div>
       </section>
 
-      <p v-if="statusMessage !== null" class="banner-ok" role="status" data-testid="compose-status">
+      <p v-if="statusMessage !== null" class="banner-ok m3-fade-in" role="status" data-testid="compose-status">
         {{ statusMessage }}
       </p>
-      <p v-if="submitError !== null" class="banner-error" role="alert" data-testid="compose-error">
+      <p v-if="submitError !== null" class="banner-error m3-fade-in" role="alert" data-testid="compose-error">
         {{ submitError }}
       </p>
 
       <div class="compose-actions">
         <button
           type="button"
-          class="btn-secondary"
+          class="m3-button"
           :disabled="saving || sending"
           data-testid="compose-save-draft"
           @click="saveDraft"
@@ -466,11 +464,12 @@ async function sendMail(): Promise<void> {
         </button>
         <button
           type="button"
-          class="btn-primary"
+          class="m3-button m3-button--filled"
           :disabled="sendDisabled"
           data-testid="compose-send"
           @click="sendMail"
         >
+          <AppIcon name="send" />
           {{ sending ? '发送中…' : '发送' }}
         </button>
       </div>
@@ -479,174 +478,46 @@ async function sendMail(): Promise<void> {
 </template>
 
 <style scoped>
-.compose-page {
-  background: #ffffff;
-  border: 1px solid #d8dfeb;
-  border-radius: 12px;
-  padding: 20px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
+.field { display: grid; gap: 6px; margin-top: 14px; }
+.field label, .label-row > span { color: var(--md-text-secondary); font-weight: 650; }
+.label-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.label-row button, .inline-error button { min-height: 30px; padding: 3px 12px; font-size: 12px; }
+.cc-bcc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+select { min-height: 42px; }
+.inline-error { margin: 0; color: var(--md-danger-text); font-size: 13px; }
+.state-line { color: var(--md-text-muted); }
 
-.compose-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+.preview-box, .banner-ok, .banner-error {
+  margin: 16px 0 0;
+  padding: 12px 16px;
+  border-radius: var(--md-radius-panel);
 }
-
-.compose-head h2 {
-  margin: 0;
-  font-size: 20px;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.field label,
-.label-row span {
-  font-size: 13px;
-  font-weight: 600;
-  color: #1d2330;
-}
-
-.label-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.cc-bcc-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 12px;
-}
-
-.input {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 8px 10px;
-  border: 1px solid #d8dfeb;
-  border-radius: 7px;
-  font-size: 13px;
-  color: #1d2330;
-  background: #ffffff;
-}
-
-.link-btn {
-  border: 0;
-  background: none;
-  padding: 0;
-  color: #4c7ce0;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.inline-error {
-  margin: 0;
-  color: #9e2a2b;
-  font-size: 12px;
-}
-
-.preview-box {
-  padding: 14px;
-  border: 1px solid #d8dfeb;
-  border-radius: 8px;
-  background: #f8faff;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.preview-box h3 {
-  margin: 0;
-  font-size: 14px;
-}
-
-.preview-split {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.preview-label {
-  margin: 0 0 6px;
-  font-size: 12px;
-  color: #5a6b8c;
-}
-
+.banner-ok { background: var(--md-success-bg); color: var(--md-success-text); }
+.banner-error { background: var(--md-danger-bg); color: var(--md-danger-text); }
+.preview-box { background: var(--md-surface-container-low); }
+.preview-box h3 { margin: 0 0 10px; font-size: 15px; font-weight: 650; }
+.preview-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.preview-label { margin: 0 0 6px; color: var(--md-text-muted); font-size: 12px; }
 .preview-text {
+  max-height: 240px;
   margin: 0;
-  padding: 10px 12px;
-  border: 1px solid #e3e8f1;
-  border-radius: 7px;
-  background: #ffffff;
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  font-size: 12px;
+  padding: 12px;
+  overflow: auto;
+  border-radius: var(--md-radius-input);
+  background: var(--md-surface-container);
+  color: var(--md-text-secondary);
   white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.banner-ok {
-  margin: 0;
-  padding: 9px 12px;
-  border: 1px solid #bfe0c8;
-  border-radius: 8px;
-  background: #f0fbf3;
-  color: #2f6b45;
-  font-size: 13px;
-}
-
-.banner-error {
-  margin: 0;
-  padding: 9px 12px;
-  border: 1px solid #e7b5b5;
-  border-radius: 8px;
-  background: #fdf2f2;
-  color: #9e2a2b;
-  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .compose-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--md-hairline);
 }
-
-.btn-primary,
-.btn-secondary {
-  padding: 7px 14px;
-  border-radius: 7px;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.btn-primary {
-  border: 1px solid #3c6bd4;
-  background: #4c7ce0;
-  color: #ffffff;
-}
-
-.btn-secondary {
-  border: 1px solid #d8dfeb;
-  background: #ffffff;
-  color: #1d2330;
-}
-
-.btn-primary:disabled,
-.btn-secondary:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.state-line {
-  margin: 0;
-  color: #5a6b8c;
-  font-size: 13px;
-}
+.compose-actions button { min-height: 42px; padding-inline: 18px; }
+.compose-actions .app-icon { width: 17px; height: 17px; }
 </style>

@@ -1,0 +1,47 @@
+:root {
+  --md-motion-emphasized: cubic-bezier(0.2, 0, 0, 1);
+  --md-motion-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --md-motion-enter-duration: 180ms;
+  --md-motion-exit-duration: 150ms;
+  --md-motion-state: 150ms cubic-bezier(0.2, 0, 0, 1);
+  --md-motion-view-offset: 6px;
+  --md-motion-dialog-scale: 0.96;
+}
+
+.m3-view-enter-active { animation: m3-view-in var(--md-motion-enter-duration) var(--md-motion-emphasized); }
+.m3-dialog-enter-active, .m3-dialog-leave-active {
+  transition: opacity var(--md-motion-enter-duration) var(--md-motion-emphasized);
+}
+.m3-dialog-leave-active {
+  transition-duration: var(--md-motion-exit-duration);
+  transition-timing-function: var(--md-motion-exit);
+  pointer-events: none;
+}
+.m3-dialog-enter-from, .m3-dialog-leave-to { opacity: 0; }
+.m3-dialog-enter-active > .link-dialog, .m3-dialog-leave-active > .link-dialog {
+  transition: transform var(--md-motion-enter-duration) var(--md-motion-emphasized);
+}
+.m3-dialog-leave-active > .link-dialog {
+  transition-duration: var(--md-motion-exit-duration);
+  transition-timing-function: var(--md-motion-exit);
+}
+.m3-dialog-enter-from > .link-dialog, .m3-dialog-leave-to > .link-dialog {
+  transform: scale(var(--md-motion-dialog-scale));
+}
+
+.m3-fade-in { animation: m3-fade-in var(--md-motion-enter-duration) var(--md-motion-emphasized); }
+
+@keyframes m3-view-in {
+  from { opacity: 0; transform: translateY(var(--md-motion-view-offset)); }
+}
+@keyframes m3-fade-in { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --md-motion-enter-duration: 0ms;
+    --md-motion-exit-duration: 0ms;
+    --md-motion-state: 0ms;
+    --md-motion-view-offset: 0px;
+    --md-motion-dialog-scale: 1;
+  }
+}

@@ -144,8 +144,8 @@ async function promote(id: string): Promise<void> {
 </script>
 
 <template>
-  <section class="identities" aria-labelledby="identities-title">
-    <header class="head">
+  <section class="identities m3-management" aria-labelledby="identities-title">
+    <header class="head m3-page-head">
       <div>
         <h2 id="identities-title">发件身份</h2>
         <p class="hint">
@@ -153,18 +153,18 @@ async function promote(id: string): Promise<void> {
           显示名与回复地址可以随时修改。
         </p>
       </div>
-      <button type="button" class="link" :disabled="identities.loading.value" @click="identities.refresh()">
+      <button type="button" class="link m3-button" :disabled="identities.loading.value" @click="identities.refresh()">
         {{ identities.loading.value ? '刷新中…' : '刷新' }}
       </button>
     </header>
 
     <!-- Read failure: keep the last good list, say what happened. -->
-    <p v-if="identities.error.value !== null" class="error" role="alert" data-testid="identity-error">
+    <p v-if="identities.error.value !== null" class="error m3-fade-in" role="alert" data-testid="identity-error">
       {{ describeCode(identities.error.value.code) }}
       <button
         v-if="identities.error.value.code === 'AUTH_INVALID'"
         type="button"
-        class="inline-link"
+        class="inline-link m3-button m3-button--text"
         @click="emit('configure-credentials')"
       >
         去填 Key
@@ -179,7 +179,7 @@ async function promote(id: string): Promise<void> {
           <input
             id="identity-address"
             v-model="emailAddress"
-            class="input"
+            class="input m3-input"
             type="email"
             autocomplete="off"
             spellcheck="false"
@@ -194,7 +194,7 @@ async function promote(id: string): Promise<void> {
           <input
             id="identity-name"
             v-model="displayName"
-            class="input"
+            class="input m3-input"
             type="text"
             autocomplete="off"
             placeholder="例如 Hello Team"
@@ -207,7 +207,7 @@ async function promote(id: string): Promise<void> {
           <input
             id="identity-reply-to"
             v-model="replyTo"
-            class="input"
+            class="input m3-input"
             type="email"
             autocomplete="off"
             spellcheck="false"
@@ -225,7 +225,7 @@ async function promote(id: string): Promise<void> {
         </label>
         <button
           type="submit"
-          class="primary"
+          class="primary m3-button m3-button--filled"
           :disabled="creating || emailAddress.trim().length === 0"
           data-testid="identity-create"
         >
@@ -240,10 +240,10 @@ async function promote(id: string): Promise<void> {
         class="ok-note"
         data-testid="address-ok"
       >
-        {{ targetDomain.name }} 可以发信，添加后立即可选为发件人。
+        <code>{{ targetDomain.name }}</code> 可以发信，添加后立即可选为发件人。
       </p>
 
-      <p v-if="identities.createError.value !== null" class="error" role="alert" data-testid="create-error">
+      <p v-if="identities.createError.value !== null" class="error m3-fade-in" role="alert" data-testid="create-error">
         {{ identities.createError.value }}
       </p>
     </form>
@@ -252,7 +252,7 @@ async function promote(id: string): Promise<void> {
     <div v-if="identities.loaded.value && rows.length === 0" class="empty" data-testid="identities-empty">
       <p class="empty-title">{{ empty.title }}</p>
       <p class="empty-note">{{ empty.note }}</p>
-      <button type="button" class="secondary" data-testid="empty-open-domains" @click="emit('open-domains')">
+      <button type="button" class="secondary m3-button" data-testid="empty-open-domains" @click="emit('open-domains')">
         去域名页
       </button>
     </div>
@@ -281,7 +281,7 @@ async function promote(id: string): Promise<void> {
             <button
               v-if="!identity.isDefault"
               type="button"
-              class="action"
+              class="action m3-button"
               :disabled="identities.promotingId.value === identity.id"
               data-testid="set-default"
               @click="promote(identity.id)"
@@ -290,7 +290,7 @@ async function promote(id: string): Promise<void> {
             </button>
             <span v-else class="default-mark" data-testid="is-default">默认</span>
 
-            <button type="button" class="action" data-testid="edit-button" @click="startEdit(identity)">
+            <button type="button" class="action m3-button" data-testid="edit-button" @click="startEdit(identity)">
               编辑
             </button>
           </div>
@@ -298,7 +298,7 @@ async function promote(id: string): Promise<void> {
 
         <p class="meta">
           <span>域名 <code>{{ identity.domainName }}</code></span>
-          <span>回复地址 {{ replyToLabel(identity) }}</span>
+          <span>回复地址 <code>{{ replyToLabel(identity) }}</code></span>
         </p>
 
         <p
@@ -312,7 +312,7 @@ async function promote(id: string): Promise<void> {
         <!-- Inline edit: display name and reply-to only; the address is text. -->
         <form
           v-if="editingId === identity.id"
-          class="edit"
+          class="edit m3-fade-in"
           novalidate
           data-testid="edit-form"
           @submit.prevent="submitEdit"
@@ -320,7 +320,7 @@ async function promote(id: string): Promise<void> {
           <p class="edit-address" data-testid="edit-address">
             <span class="mono">{{ identity.emailAddress }}</span>
             <span class="edit-address-note">地址不可改</span>
-            <button type="button" class="inline-link" data-testid="edit-new-instead" @click="startCreateFrom(identity)">
+            <button type="button" class="inline-link m3-button m3-button--text" data-testid="edit-new-instead" @click="startCreateFrom(identity)">
               新建其他地址
             </button>
           </p>
@@ -331,7 +331,7 @@ async function promote(id: string): Promise<void> {
               <input
                 :id="`edit-name-${identity.id}`"
                 v-model="editName"
-                class="input"
+                class="input m3-input"
                 type="text"
                 autocomplete="off"
                 :disabled="identities.updatingId.value === identity.id"
@@ -343,7 +343,7 @@ async function promote(id: string): Promise<void> {
               <input
                 :id="`edit-reply-${identity.id}`"
                 v-model="editReplyTo"
-                class="input"
+                class="input m3-input"
                 type="email"
                 autocomplete="off"
                 spellcheck="false"
@@ -355,12 +355,12 @@ async function promote(id: string): Promise<void> {
           </div>
 
           <div class="edit-actions">
-            <button type="button" class="secondary" data-testid="edit-cancel" @click="cancelEdit">
+            <button type="button" class="secondary m3-button" data-testid="edit-cancel" @click="cancelEdit">
               取消
             </button>
             <button
               type="submit"
-              class="primary"
+              class="primary m3-button m3-button--filled"
               :disabled="!canSaveEdit || identities.updatingId.value === identity.id"
               data-testid="edit-save"
             >
@@ -370,7 +370,7 @@ async function promote(id: string): Promise<void> {
 
           <p
             v-if="identities.updateErrorFor(identity.id) !== null"
-            class="error"
+            class="error m3-fade-in"
             role="alert"
             data-testid="edit-error"
           >
@@ -383,327 +383,34 @@ async function promote(id: string): Promise<void> {
 </template>
 
 <style scoped>
-.identities {
-  background: #ffffff;
-  border: 1px solid #d8dfeb;
-  border-radius: 12px;
-  padding: 22px 24px;
-  color: #1d2330;
-}
+.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.field-cell { min-width: 0; }
+.field-cell .input { width: 100%; }
+.field-cell input[type='email'], .mono { font-family: var(--font-mono); }
+.create-actions, .edit-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.create-actions { justify-content: space-between; }
+.check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.check input { accent-color: var(--md-primary); }
 
-.head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
-}
+.row[data-usable='false'] .name, .row[data-usable='false'] .display-name { color: var(--md-text-muted); }
+.row[data-usable='false'] .badge { background: var(--md-neutral-bg); color: var(--md-neutral-text); }
+.display-name { color: var(--md-text-secondary); overflow-wrap: anywhere; }
+.default-mark { background: var(--md-info-bg); color: var(--md-info-text); }
 
-h2 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-}
-
-.hint {
-  margin: 6px 0 0;
-  color: #6b788f;
-  font-size: 12px;
-  line-height: 1.7;
-}
-
-.link {
-  flex: none;
-  border: 0;
-  background: none;
-  padding: 0;
-  color: #4c7ce0;
+.notice, .ok-note {
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--md-radius-input);
+  background: var(--md-warning-bg);
+  color: var(--md-warning-text);
   font-size: 13px;
-  cursor: pointer;
 }
+.row[data-usable='false'] .notice { background: var(--md-neutral-bg); color: var(--md-neutral-text); }
+.ok-note { background: var(--md-success-bg); color: var(--md-success-text); }
 
-.inline-link {
-  border: 0;
-  background: none;
-  padding: 0 0 0 6px;
-  color: inherit;
-  font-size: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.create {
-  margin-top: 20px;
-  padding: 16px 18px;
-  border: 1px solid #e3e8f1;
-  border-radius: 10px;
-  background: #fbfcfe;
-}
-
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 12px;
-}
-
-.field-cell {
-  display: flex;
-  flex-direction: column;
-}
-
-.field {
-  display: block;
-  margin-bottom: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #3a465c;
-}
-
-.input {
-  padding: 8px 11px;
-  border: 1px solid #c6d0e0;
-  border-radius: 8px;
-  font-size: 13px;
-  background: #ffffff;
-  min-width: 0;
-}
-
-.input[aria-invalid='true'] {
-  border-color: #d1483f;
-}
-
-.create-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 14px;
-}
-
-.check {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #46536a;
-}
-
-button {
-  border-radius: 8px;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.primary {
-  flex: none;
-  padding: 8px 18px;
-  border: 1px solid #3a63bd;
-  background: #4c7ce0;
-  color: #ffffff;
-  font-weight: 600;
-}
-
-.secondary {
-  padding: 8px 16px;
-  border: 1px solid #c6d0e0;
-  background: #ffffff;
-  color: #3a465c;
-}
-
-.error {
-  margin: 12px 0 0;
-  padding: 10px 14px;
-  border: 1px solid #f3c0bb;
-  border-radius: 8px;
-  background: #fdecea;
-  color: #a3342b;
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.notice {
-  margin: 12px 0 0;
-  padding: 10px 14px;
-  border: 1px solid #f1d9a8;
-  border-radius: 8px;
-  background: #fff8e8;
-  color: #7a5a15;
-  font-size: 12px;
-  line-height: 1.7;
-}
-
-.ok-note {
-  margin: 10px 0 0;
-  color: #2f6b45;
-  font-size: 12px;
-}
-
-.empty {
-  margin-top: 24px;
-  padding: 34px 20px;
-  border: 1px dashed #d8dfeb;
-  border-radius: 10px;
-  text-align: center;
-}
-
-.empty-title {
-  margin: 0;
-  font-size: 15px;
-  color: #46536a;
-}
-
-.empty-note {
-  margin: 8px 0 14px;
-  font-size: 12px;
-  line-height: 1.7;
-  color: #7d889c;
-}
-
-.list {
-  list-style: none;
-  margin: 20px 0 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.row {
-  border: 1px solid #e3e8f1;
-  border-radius: 10px;
-  padding: 14px 16px;
-}
-
-/* Greyed, not hidden: C-02 keeps the row visible and marks it unusable. */
-.row[data-usable='false'] {
-  background: #fafbfd;
-  border-color: #e6eaf2;
-}
-
-.row[data-usable='false'] .name {
-  color: #6b788f;
-}
-
-.row-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.row-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.name {
-  font-family: ui-monospace, 'Cascadia Mono', monospace;
-  font-size: 14px;
-  font-weight: 600;
-  color: #1d2330;
-}
-
-.display-name {
-  font-size: 12px;
-  color: #7d889c;
-}
-
-.badge {
-  padding: 3px 9px;
-  border-radius: 999px;
-  border: 1px solid #d8dfeb;
-  background: #ffffff;
-  font-size: 11px;
-  color: #5a6b8c;
-}
-
-.badge[data-tone='ok'] {
-  border-color: #bfe0c8;
-  background: #f0fbf3;
-  color: #2f6b45;
-}
-
-.badge[data-tone='waiting'] {
-  border-color: #f1d9a8;
-  background: #fff8e8;
-  color: #7a5a15;
-}
-
-.row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.action {
-  padding: 6px 12px;
-  border: 1px solid #c6d0e0;
-  background: #ffffff;
-  color: #3a465c;
-}
-
-.default-mark {
-  padding: 5px 10px;
-  border-radius: 999px;
-  border: 1px solid #bfe0c8;
-  background: #f0fbf3;
-  color: #2f6b45;
-  font-size: 11px;
-}
-
-.meta {
-  display: flex;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin: 10px 0 0;
-  font-size: 12px;
-  color: #7d889c;
-}
-
-.edit {
-  margin-top: 14px;
-  padding: 14px 16px;
-  border: 1px solid #e3e8f1;
-  border-radius: 10px;
-  background: #fbfcfe;
-}
-
-.edit-address {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin: 0 0 12px;
-  font-size: 12px;
-  color: #46536a;
-}
-
-.mono {
-  font-family: ui-monospace, 'Cascadia Mono', monospace;
-  font-weight: 600;
-}
-
-.edit-address-note {
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid #d8dfeb;
-  background: #ffffff;
-  color: #7d889c;
-  font-size: 11px;
-}
-
-.edit-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 12px;
-}
+.edit { margin-top: 12px; padding: 14px 16px; border-radius: var(--md-radius-panel); background: var(--md-surface-container); }
+.edit .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.edit-address { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; overflow-wrap: anywhere; }
+.edit-address-note { color: var(--md-text-muted); font-size: 12px; }
+.edit-actions { justify-content: flex-end; }
 </style>

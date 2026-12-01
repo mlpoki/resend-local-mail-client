@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import AppIcon from '../components/AppIcon.vue'
 import MailBodyFrame from '../components/MailBodyFrame.vue'
 import {
   addressOf,
@@ -183,23 +184,25 @@ async function markRead(): Promise<void> {
 <template>
   <section class="detail" aria-labelledby="detail-title" data-testid="mail-detail">
     <header class="head">
-      <button type="button" class="back" data-testid="detail-back" @click="emit('close')">
-        ← 返回列表
+      <button type="button" class="m3-button m3-button--text" data-testid="detail-back" @click="emit('close')">
+        <AppIcon name="back" />
+        返回列表
       </button>
       <div class="head-actions">
         <button
           v-if="detail !== null"
           type="button"
-          class="action"
+          class="m3-button"
           data-testid="detail-reply"
           @click="emit('reply', { id: detail.id })"
         >
+          <AppIcon name="reply" />
           回复
         </button>
         <button
           v-if="detail !== null && detail.syncStatus !== 'failed'"
           type="button"
-          class="link"
+          class="m3-button m3-button--text"
           data-testid="detail-mark-read"
           @click="markRead"
         >
@@ -210,7 +213,7 @@ async function markRead(): Promise<void> {
 
     <p v-if="loading" class="state" data-testid="detail-loading">正在读取…</p>
 
-    <p v-else-if="loadError !== null" class="state error" role="alert" data-testid="detail-error">
+    <p v-else-if="loadError !== null" class="state error m3-fade-in" role="alert" data-testid="detail-error">
       {{ loadError }}
     </p>
 
@@ -225,7 +228,7 @@ async function markRead(): Promise<void> {
       <dl class="meta">
         <dt>发件人</dt>
         <dd data-testid="detail-from">
-          <span class="name">{{ detail.from }}</span>
+          <span class="name" :class="{ 'm3-mono': addressOf(detail.from) === detail.from }">{{ detail.from }}</span>
           <span v-if="addressOf(detail.from) !== detail.from" class="addr">{{
             addressOf(detail.from)
           }}</span>
@@ -280,6 +283,7 @@ async function markRead(): Promise<void> {
             :data-status="attachment.downloadStatus"
             :data-testid="`attachment-${attachment.id}`"
           >
+            <AppIcon name="attachment" />
             <span class="attachment-name" data-testid="attachment-name">{{
               attachmentLabel(attachment)
             }}</span>
@@ -290,7 +294,7 @@ async function markRead(): Promise<void> {
               <button
                 v-if="canDownload(attachment)"
                 type="button"
-                class="action"
+                class="m3-button"
                 :disabled="downloading[attachment.id] === true"
                 :data-testid="`attachment-download-${attachment.id}`"
                 @click="download(attachment)"
@@ -300,7 +304,7 @@ async function markRead(): Promise<void> {
               <button
                 v-if="canReveal(attachment)"
                 type="button"
-                class="action ghost"
+                class="m3-button m3-button--text"
                 :data-testid="`attachment-reveal-${attachment.id}`"
                 @click="reveal(attachment)"
               >
@@ -349,318 +353,148 @@ async function markRead(): Promise<void> {
       §7.6's confirmation. Rendered here rather than in the frame because the frame is the
       untrusted document; a dialog a mail could draw would be a dialog a mail could approve.
     -->
-    <div v-if="pendingLink !== null" class="dialog-backdrop" data-testid="link-dialog">
-      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="link-title">
-        <h3 id="link-title">要打开这个链接吗？</h3>
-        <p class="dialog-url" data-testid="link-dialog-url">{{ pendingLink.href }}</p>
-        <p v-if="!pendingLink.openable" class="dialog-warn" data-testid="link-dialog-refused">
-          这个链接的协议不在允许范围内（只允许 http、https、mailto），不能打开。
-        </p>
-        <p v-if="linkError !== null" class="dialog-warn" role="alert" data-testid="link-dialog-error">
-          {{ linkError }}
-        </p>
-        <div class="dialog-actions">
-          <button type="button" class="action ghost" data-testid="link-dialog-cancel" @click="cancelLink">
-            取消
-          </button>
-          <button
-            type="button"
-            class="action"
-            :disabled="!pendingLink.openable"
-            data-testid="link-dialog-open"
-            @click="confirmOpenLink"
-          >
-            用系统浏览器打开
-          </button>
+    <Transition name="m3-dialog">
+      <div v-if="pendingLink !== null" class="dialog-backdrop" data-testid="link-dialog">
+        <div class="link-dialog" role="dialog" aria-modal="true" aria-labelledby="link-title">
+          <h3 id="link-title">要打开这个链接吗？</h3>
+          <p class="dialog-url" data-testid="link-dialog-url">{{ pendingLink.href }}</p>
+          <p v-if="!pendingLink.openable" class="dialog-warn" data-testid="link-dialog-refused">
+            这个链接的协议不在允许范围内（只允许 http、https、mailto），不能打开。
+          </p>
+          <p v-if="linkError !== null" class="dialog-warn" role="alert" data-testid="link-dialog-error">
+            {{ linkError }}
+          </p>
+          <div class="dialog-actions">
+            <button type="button" class="m3-button m3-button--text" data-testid="link-dialog-cancel" @click="cancelLink">
+              取消
+            </button>
+            <button
+              type="button"
+              class="m3-button m3-button--filled"
+              :disabled="!pendingLink.openable"
+              data-testid="link-dialog-open"
+              @click="confirmOpenLink"
+            >
+              用系统浏览器打开
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </Transition>
   </section>
 </template>
 
 <style scoped>
-.detail {
-  background: #ffffff;
-  border: 1px solid #d8dfeb;
-  border-radius: 12px;
-  padding: 22px 24px;
-}
+.head, .head-actions { display: flex; align-items: center; gap: 8px; }
+.head { justify-content: space-between; }
+.head .app-icon { width: 17px; height: 17px; }
 
-.head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
+.subject { margin: 18px 0 0; font-size: 22px; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
 
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.back,
-.link {
-  border: 0;
-  background: none;
-  padding: 0;
-  color: #4c7ce0;
+.notice, .blocked {
+  margin: 14px 0 0;
+  padding: 10px 14px;
+  border-radius: var(--md-radius-input);
+  background: var(--md-warning-bg);
+  color: var(--md-warning-text);
   font-size: 13px;
-  cursor: pointer;
-}
-
-.subject {
-  margin: 14px 0 0;
-  font-size: 20px;
-  font-weight: 600;
-  color: #10131a;
-  word-break: break-word;
-}
-
-.notice {
-  margin: 14px 0 0;
-  padding: 10px 13px;
-  border: 1px solid #f1d9a8;
-  border-radius: 8px;
-  background: #fff8e8;
-  color: #7a5a15;
-  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .meta {
   display: grid;
-  grid-template-columns: 64px 1fr;
+  grid-template-columns: 64px minmax(0, 1fr);
   gap: 6px 12px;
   margin: 16px 0 0;
+  padding: 14px 16px;
+  border-radius: var(--md-radius-panel);
+  background: var(--md-bg-canvas);
   font-size: 13px;
 }
+.meta dt { color: var(--md-text-muted); }
+.meta dd { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 0; overflow-wrap: anywhere; }
+.name { font-weight: 650; }
+.addr { color: var(--md-text-secondary); font-family: var(--font-mono); }
 
-.meta dt {
-  color: #7d889c;
-}
-
-.meta dd {
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  color: #1d2330;
-  min-width: 0;
-  word-break: break-word;
-}
-
-.name {
-  font-weight: 600;
-}
-
-.addr {
-  color: #46536a;
-}
-
-.body {
-  margin-top: 18px;
-}
-
+.body { margin-top: 16px; }
 .text-body {
   margin: 0;
-  padding: 14px 16px;
-  border: 1px solid #e3e8f1;
-  border-radius: 9px;
-  background: #fbfcfe;
-  color: #1d2330;
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  max-height: 480px;
+  padding: 16px;
+  border-radius: var(--md-radius-panel);
+  background: var(--md-mail-paper-bg);
+  color: var(--md-mail-paper-text);
   font-size: 13px;
   white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 480px;
+  overflow-wrap: anywhere;
   overflow: auto;
 }
+.empty-body, .empty, .state { color: var(--md-text-muted); }
+.blocked { background: var(--md-surface-container-low); color: var(--md-text-secondary); }
 
-.empty-body,
-.empty {
-  color: #7d889c;
-  font-size: 13px;
-}
+.attachments, .headers { margin-top: 24px; }
+h3 { margin: 0; font-size: 15px; font-weight: 650; }
 
-.blocked {
-  margin: 12px 0 0;
-  padding: 9px 12px;
-  border: 1px solid #e3e8f1;
-  border-radius: 8px;
-  background: #fbfcfe;
-  color: #46536a;
-  font-size: 12px;
-}
-
-.attachments {
-  margin-top: 24px;
-}
-
-h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.attachment-list {
-  list-style: none;
-  margin: 10px 0 0;
-  padding: 0;
-}
-
+.attachment-list { display: grid; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
 .attachment {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
-  padding: 10px 0;
-  border-bottom: 1px solid #eef1f6;
+  padding: 8px 12px;
+  border-radius: var(--md-radius-input);
+  background: var(--md-surface-container-low);
 }
-
-.attachment:last-child {
-  border-bottom: 0;
-}
-
+.attachment > .app-icon { color: var(--md-text-secondary); }
 .attachment-name {
-  flex: 1 1 200px;
+  flex: 1 1 180px;
   min-width: 0;
-  color: #1d2330;
   font-size: 13px;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.attachment-meta { flex: none; color: var(--md-text-muted); font-size: 12px; }
+.attachment[data-status='failed'] .attachment-meta, .attachment-error, .state.error { color: var(--md-danger-text); }
+.attachment[data-status='downloaded'] .attachment-meta { color: var(--md-success-text); }
+.attachment-actions { display: flex; flex: none; gap: 4px; }
+.attachment-error { flex-basis: 100%; margin: 0; font-size: 12px; }
 
-.attachment-meta {
-  flex: none;
-  color: #7d889c;
-  font-size: 12px;
-}
-
-.attachment[data-status='failed'] .attachment-meta {
-  color: #8a2f2f;
-}
-
-.attachment-actions {
-  flex: none;
-  display: flex;
-  gap: 6px;
-}
-
-.attachment-error {
-  flex-basis: 100%;
-  margin: 0;
-  color: #8a2f2f;
-  font-size: 12px;
-}
-
-.action {
-  border: 1px solid #d8dfeb;
-  border-radius: 7px;
-  padding: 5px 12px;
-  background: #ffffff;
-  color: #46536a;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.action:disabled {
-  color: #a9b2c3;
-  cursor: not-allowed;
-}
-
-.action.ghost {
-  border-style: dashed;
-}
-
-.headers {
-  margin-top: 24px;
-  font-size: 12px;
-}
-
-.headers summary {
-  color: #4c7ce0;
-  cursor: pointer;
-}
-
-.header-table {
-  width: 100%;
-  margin-top: 10px;
-  border-collapse: collapse;
-  table-layout: fixed;
-}
-
-.header-table th {
-  width: 160px;
-  padding: 5px 8px 5px 0;
-  text-align: left;
-  vertical-align: top;
-  color: #7d889c;
-  font-weight: 500;
-  word-break: break-all;
-}
-
-.header-table td {
-  padding: 5px 0;
-  color: #46536a;
-  word-break: break-all;
-}
-
-.state {
-  margin: 18px 0 0;
-  color: #46536a;
-  font-size: 13px;
-}
-
-.state.error {
-  color: #8a2f2f;
-}
+.headers { padding: 12px 16px; border-radius: var(--md-radius-panel); background: var(--md-surface-container-low); }
+.headers summary { color: var(--md-text-secondary); font-weight: 600; cursor: pointer; }
+.header-table { width: 100%; margin-top: 10px; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.header-table th, .header-table td { padding: 6px 8px 6px 0; border-top: 1px solid var(--md-hairline); overflow-wrap: anywhere; }
+.header-table th { width: 160px; text-align: left; vertical-align: top; color: var(--md-text-muted); font-weight: 500; }
+.header-table td { font-family: var(--font-mono); }
 
 .dialog-backdrop {
   position: fixed;
   inset: 0;
+  z-index: 10;
   display: grid;
   place-items: center;
   padding: 24px;
-  background: rgba(16, 19, 26, 0.42);
-  z-index: 10;
+  background: rgb(0 0 0 / 48%);
 }
-
-.dialog {
+.link-dialog {
   width: min(560px, 100%);
-  padding: 20px 22px;
-  border-radius: 12px;
-  background: #ffffff;
-  box-shadow: 0 18px 44px rgba(16, 19, 26, 0.22);
+  padding: 24px;
+  border-radius: var(--md-radius-workspace);
+  background: var(--md-surface-container);
+  box-shadow: 0 12px 36px rgb(0 0 0 / 20%);
 }
-
-.dialog h3 {
-  margin: 0;
-  font-size: 16px;
-}
-
+.link-dialog h3 { font-size: 19px; }
 .dialog-url {
+  max-height: 35vh;
   margin: 12px 0 0;
-  padding: 9px 11px;
-  border: 1px solid #e3e8f1;
-  border-radius: 8px;
-  background: #fbfcfe;
-  color: #1d2330;
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  font-size: 12px;
-  word-break: break-all;
+  padding: 10px 12px;
+  border-radius: var(--md-radius-input);
+  background: var(--md-surface-container-low);
+  font: 13px / 1.6 var(--font-mono);
+  overflow-wrap: anywhere;
+  overflow: auto;
 }
-
-.dialog-warn {
-  margin: 12px 0 0;
-  color: #8a2f2f;
-  font-size: 12px;
-}
-
-.dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 18px;
-}
+.dialog-warn { margin: 12px 0 0; color: var(--md-danger-text); font-size: 13px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 </style>

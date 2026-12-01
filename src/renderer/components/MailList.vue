@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import AppIcon from './AppIcon.vue'
 import {
   ADDRESS_CHIP_LIMIT as addressChipLimit,
   FOLDER_TABS,
@@ -307,7 +308,7 @@ function onRowFocus(index: number): void {
         <button
           v-if="unreadOnScreen > 0"
           type="button"
-          class="link"
+          class="m3-button m3-button--text"
           data-testid="mail-mark-page-read"
           @click="markPageRead"
         >
@@ -321,7 +322,7 @@ function onRowFocus(index: number): void {
         v-for="tab in FOLDER_TABS"
         :key="tab.folder"
         type="button"
-        class="folder"
+        class="folder m3-button m3-button--text"
         :data-active="store.folder.value === tab.folder"
         :data-testid="`folder-${tab.folder}`"
         @click="selectFolder(tab.folder)"
@@ -329,6 +330,21 @@ function onRowFocus(index: number): void {
         {{ tab.label }}
       </button>
     </nav>
+
+    <div class="search">
+      <AppIcon name="search" />
+      <!-- `type="search"` so the OS offers its own clear affordance; the debounce means a
+           search fires once the typing settles rather than per keystroke. -->
+      <input
+        v-model="draft"
+        type="search"
+        class="search-input m3-input"
+        placeholder="搜索主题与正文"
+        aria-label="搜索主题与正文"
+        data-testid="mail-search"
+        @input="applyQuery"
+      />
+    </div>
 
     <!-- Address chips: B-09's entry point. The count comes from the archive, not from the
          current page, so a chip never under-reports. Collapsed past `ADDRESS_CHIP_LIMIT`
@@ -338,7 +354,7 @@ function onRowFocus(index: number): void {
         v-for="entry in chipSlice.shown"
         :key="entry.address"
         type="button"
-        class="chip"
+        class="chip m3-button"
         :data-active="store.address.value === entry.address"
         :data-testid="`address-chip-${entry.address}`"
         @click="selectAddress(entry)"
@@ -349,7 +365,7 @@ function onRowFocus(index: number): void {
       <button
         v-if="chipSlice.toggleLabel !== null"
         type="button"
-        class="chip toggle"
+        class="chip toggle m3-button m3-button--text"
         data-testid="address-chips-toggle"
         @click="chipsExpanded = true"
       >
@@ -358,7 +374,7 @@ function onRowFocus(index: number): void {
       <button
         v-else-if="chipsExpanded && store.addresses.value.length > ADDRESS_CHIP_LIMIT"
         type="button"
-        class="chip toggle"
+        class="chip toggle m3-button m3-button--text"
         data-testid="address-chips-collapse"
         @click="chipsExpanded = false"
       >
@@ -367,7 +383,7 @@ function onRowFocus(index: number): void {
       <button
         v-if="store.address.value !== null"
         type="button"
-        class="chip clear"
+        class="chip clear m3-button m3-button--text"
         data-testid="address-clear"
         @click="clearAddress"
       >
@@ -375,28 +391,14 @@ function onRowFocus(index: number): void {
       </button>
     </div>
 
-    <div class="search">
-      <!-- `type="search"` so the OS offers its own clear affordance; the debounce means a
-           search fires once the typing settles rather than per keystroke. -->
-      <input
-        v-model="draft"
-        type="search"
-        class="search-input"
-        placeholder="搜索主题与正文"
-        aria-label="搜索主题与正文"
-        data-testid="mail-search"
-        @input="applyQuery"
-      />
-    </div>
-
     <!-- §8: a failed write rolls the row back and says why, chosen by code. -->
-    <p v-if="store.actionError.value !== null" class="action-error" role="alert" data-testid="mail-action-error">
+    <p v-if="store.actionError.value !== null" class="action-error m3-fade-in" role="alert" data-testid="mail-action-error">
       {{ store.actionError.value }}
     </p>
 
     <!-- A failed *read* is separate from a failed write, and the rows are still shown. -->
-    <p v-if="store.error.value !== null" class="read-error" role="status" data-testid="mail-read-error">
-      列表没能刷新（{{ store.error.value.code }}），下面是上次读到的内容。
+    <p v-if="store.error.value !== null" class="read-error m3-fade-in" role="status" data-testid="mail-read-error">
+      列表没能刷新（<code>{{ store.error.value.code }}</code>），下面是上次读到的内容。
     </p>
 
     <!--
@@ -407,7 +409,8 @@ function onRowFocus(index: number): void {
     -->
     <ol
       v-if="store.rows.value.length > 0"
-      class="rows"
+      :key="store.folder.value"
+      class="rows m3-fade-in"
       data-testid="mail-rows"
       aria-label="邮件列表，用方向键移动"
       @keydown="onListKeydown"
@@ -438,24 +441,26 @@ function onRowFocus(index: number): void {
         <span class="row-actions">
           <button
             type="button"
-            class="icon"
+            class="icon star m3-button m3-button--text"
             :aria-pressed="row.isStarred"
             :data-active="row.isStarred"
             :title="row.isStarred ? '取消星标' : '加星标'"
+            :aria-label="row.isStarred ? '取消星标' : '加星标'"
             :data-testid="`star-${row.id}`"
             @click="toggleStar(row, $event)"
           >
-            ★
+            <AppIcon name="star" />
           </button>
           <button
             type="button"
-            class="icon"
+            class="icon archive m3-button m3-button--text"
             :data-active="row.isArchived"
             :title="row.isArchived ? '取消归档' : '归档'"
+            :aria-label="row.isArchived ? '取消归档' : '归档'"
             :data-testid="`archive-${row.id}`"
             @click="toggleArchive(row, $event)"
           >
-            ⌸
+            <AppIcon name="archive" />
           </button>
         </span>
       </li>
@@ -465,7 +470,7 @@ function onRowFocus(index: number): void {
     <div v-if="showingEmpty" class="empty" data-testid="mail-list-empty">
       <p class="empty-title">这里没有符合条件的邮件。</p>
       <p v-if="store.address.value !== null" class="empty-note">
-        正在按 {{ store.address.value }} 筛选。
+        正在按 <span class="m3-mono">{{ store.address.value }}</span> 筛选。
       </p>
       <p v-else-if="store.query.value.trim().length > 0" class="empty-note">
         没有找到包含「{{ store.query.value.trim() }}」的邮件。
@@ -473,7 +478,7 @@ function onRowFocus(index: number): void {
     </div>
 
     <div v-if="store.hasMore.value" class="more">
-      <button type="button" class="action" :disabled="store.loadingMore.value" data-testid="mail-load-more" @click="store.loadMore()">
+      <button type="button" class="m3-button" :disabled="store.loadingMore.value" data-testid="mail-load-more" @click="store.loadMore()">
         {{ store.loadingMore.value ? '正在加载…' : '加载更多' }}
       </button>
     </div>
@@ -481,309 +486,124 @@ function onRowFocus(index: number): void {
 </template>
 
 <style scoped>
-.list-pane {
-  background: #ffffff;
-  border: 1px solid #d8dfeb;
-  border-radius: 12px;
-  padding: 22px 24px;
-}
+.head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+h2 { margin: 0; color: var(--md-text-secondary); font-size: 14px; font-weight: 650; }
+.head-actions { display: flex; align-items: center; gap: 12px; }
+.counts { color: var(--md-text-muted); font-size: 12px; }
+.unread-count { color: var(--md-primary); font-weight: 650; }
 
-.head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-h2 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-}
-
-.counts {
-  color: #5a6b8c;
-  font-size: 12px;
-}
-
-.unread-count {
-  color: #2f6b45;
-  font-weight: 600;
-}
-
-.folders {
-  display: flex;
-  gap: 6px;
-  margin-top: 14px;
-  flex-wrap: wrap;
-}
-
-.folder {
-  border: 1px solid #d8dfeb;
-  border-radius: 999px;
-  padding: 5px 14px;
-  background: #ffffff;
-  color: #5a6b8c;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.folder[data-active='true'] {
-  border-color: #4c7ce0;
-  background: #eef3ff;
-  color: #2b4a91;
-}
-
-.chips {
-  display: flex;
-  gap: 6px;
-  margin-top: 10px;
-  flex-wrap: wrap;
-}
+.folders, .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.folders { width: fit-content; padding: 3px; border-radius: var(--md-radius-pill); background: var(--md-surface-container-low); }
+.folder { min-height: 32px; color: var(--md-text-secondary); }
+.folder[data-active='true'] { background: var(--md-primary-container); color: var(--md-on-primary-container); }
 
 .chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid #e3e8f1;
-  border-radius: 7px;
-  padding: 4px 10px;
-  background: #fbfcfe;
-  color: #46536a;
+  min-height: 30px;
+  min-width: 0;
+  padding: 3px 10px;
+  background: var(--md-surface-container);
+  color: var(--md-text-secondary);
   font-size: 12px;
-  cursor: pointer;
 }
 
-.chip[data-active='true'] {
-  border-color: #4c7ce0;
-  background: #eef3ff;
-  color: #2b4a91;
-}
+.chip[data-active='true'] { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.chip-address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); }
+.chip-count { padding: 0 5px; border-radius: var(--md-radius-pill); background: var(--md-surface-container-high); color: var(--md-text-secondary); }
+.chip.toggle, .chip.clear { background: transparent; color: var(--md-primary); }
 
-.chip-count {
-  color: #7d889c;
-  font-variant-numeric: tabular-nums;
+.search { position: relative; margin-top: 12px; }
+.search .app-icon {
+  position: absolute;
+  inset-inline-start: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--md-text-muted);
+  pointer-events: none;
 }
-
-.chip.clear {
-  border-style: dashed;
-}
-
-/* The reveal/collapse control reads as a chip so it sits in the same row, but it is about the
-   chips rather than one of them: dashed to say "not a filter". */
-.chip.toggle {
-  border-style: dashed;
-  color: #4c7ce0;
-}
-
-.head-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-}
-
-.link {
-  border: 0;
-  background: none;
-  padding: 0;
-  color: #4c7ce0;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.link:hover {
-  text-decoration: underline;
-}
-
-/* Keyboard focus has to be visible on the row itself: the button inside is the focus target,
-   and without this the arrow keys move focus invisibly. */
-.row-main:focus-visible {
-  outline: 2px solid #4c7ce0;
-  outline-offset: -2px;
-  border-radius: 6px;
-}
-
-/* The cursor row is also tinted, so "where the arrows will go" is readable even when the
-   focus ring is on a child element. */
-.row[data-focused='true'] {
-  background: #f4f8ff;
-}
-
-.search {
-  margin-top: 12px;
-}
-
 .search-input {
   width: 100%;
-  box-sizing: border-box;
-  border: 1px solid #d8dfeb;
-  border-radius: 8px;
-  padding: 8px 11px;
-  font-size: 13px;
-  color: #1d2330;
+  min-height: 44px;
+  padding-inline-start: 43px;
+  border-radius: var(--md-radius-pill);
+  background: var(--md-search);
 }
 
-.action-error,
-.read-error {
+.action-error, .read-error {
   margin: 12px 0 0;
   padding: 9px 12px;
-  border-radius: 8px;
-  font-size: 12px;
+  border-radius: var(--md-radius-input);
 }
+.action-error { background: var(--md-danger-bg); color: var(--md-danger-text); }
+.read-error { background: var(--md-warning-bg); color: var(--md-warning-text); }
 
-.action-error {
-  border: 1px solid #f0c2c2;
-  background: #fdf2f2;
-  color: #8a2f2f;
-}
-
-.read-error {
-  border: 1px solid #f1d9a8;
-  background: #fff8e8;
-  color: #7a5a15;
-}
-
-.rows {
-  list-style: none;
-  margin: 14px 0 0;
-  padding: 0;
-}
-
+.rows { list-style: none; margin: 16px 0 0; padding: 0; }
 .row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  border-bottom: 1px solid #eef1f6;
+  gap: 12px;
+  padding-inline-end: 4px;
+  border-block-end: 1px solid var(--md-hairline);
+  transition: background-color var(--md-motion-state);
 }
-
-.row:last-child {
-  border-bottom: 0;
-}
+.row:first-child { border-block-start: 1px solid var(--md-hairline); }
+.row:hover, .row[data-focused='true'] { background: var(--md-surface-container-low); }
+.row:active { background: var(--md-surface-container); }
 
 .row-main {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: grid;
-  grid-template-columns: 160px 1fr;
+  grid-template-columns: minmax(130px, 25%) minmax(0, 1fr);
   grid-template-areas:
     'from subject'
-    'snippet snippet';
+    'from snippet';
+  align-items: center;
   gap: 2px 12px;
+  padding: 10px 6px 10px 19px;
   border: 0;
-  background: none;
-  padding: 11px 4px;
+  background: transparent;
   text-align: left;
   cursor: pointer;
 }
-
-.row-from {
-  grid-area: from;
-  color: #46536a;
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.row-main:focus-visible { outline-offset: -2px; }
+.row[data-unread='true'] .row-main::before {
+  position: absolute;
+  inset-inline-start: 5px;
+  top: calc(50% - 3px);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--md-primary);
+  content: '';
+}
+.row-from, .row-subject, .row-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-from { grid-area: from; color: var(--md-text-secondary); }
+.row-subject { grid-area: subject; }
+.row-snippet { grid-area: snippet; color: var(--md-text-muted); font-size: 12px; }
+.row[data-unread='true'] .row-from, .row[data-unread='true'] .row-subject {
+  color: var(--md-text-primary);
+  font-weight: 700;
 }
 
-.row-subject {
-  grid-area: subject;
-  color: #1d2330;
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.row-snippet {
-  grid-area: snippet;
-  color: #7d889c;
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Unread is carried by weight and a dot, not by colour alone. */
-.row[data-unread='true'] .row-from,
-.row[data-unread='true'] .row-subject {
-  font-weight: 600;
-  color: #10131a;
-}
-
-.row-meta {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: #7d889c;
-  font-size: 11px;
-}
-
+.row-meta, .row-actions { display: flex; align-items: center; flex: none; gap: 6px; }
+.row-meta { color: var(--md-text-muted); font-size: 12px; }
+.row-time { white-space: nowrap; }
+.row-actions { gap: 2px; }
 .badge {
-  border: 1px solid #f1d9a8;
-  border-radius: 5px;
-  padding: 1px 6px;
-  background: #fff8e8;
-  color: #7a5a15;
+  padding: 2px 8px;
+  border-radius: var(--md-radius-pill);
+  background: var(--md-warning-bg);
+  color: var(--md-warning-text);
 }
+.icon { width: 32px; min-height: 32px; padding: 0; color: var(--md-text-muted); }
+.icon .app-icon { width: 17px; height: 17px; }
+.star[data-active='true'] { color: var(--md-warning-text); }
+.star[data-active='true'] .app-icon { fill: currentColor; }
+.archive[data-active='true'] { color: var(--md-primary); }
 
-.row-time {
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.row-actions {
-  flex: none;
-  display: flex;
-  gap: 2px;
-}
-
-.icon {
-  border: 0;
-  background: none;
-  padding: 4px 6px;
-  color: #c3cad8;
-  font-size: 14px;
-  cursor: pointer;
-}
-
-.icon[data-active='true'] {
-  color: #d19a1a;
-}
-
-.empty {
-  margin-top: 20px;
-  padding: 32px 20px;
-  border: 1px dashed #d8dfeb;
-  border-radius: 10px;
-  text-align: center;
-}
-
-.empty-title {
-  margin: 0;
-  font-size: 14px;
-  color: #46536a;
-}
-
-.empty-note {
-  margin: 8px 0 0;
-  font-size: 12px;
-  color: #7d889c;
-}
-
-.more {
-  margin-top: 14px;
-  text-align: center;
-}
-
-.action {
-  border: 1px solid #d8dfeb;
-  border-radius: 7px;
-  padding: 6px 16px;
-  background: #ffffff;
-  color: #46536a;
-  font-size: 12px;
-  cursor: pointer;
-}
+.empty { padding: 40px 20px; text-align: center; color: var(--md-text-secondary); }
+.empty-title { margin: 0; font-weight: 600; }
+.empty-note { margin: 6px 0 0; color: var(--md-text-muted); }
+.more { margin-top: 16px; text-align: center; }
 </style>
