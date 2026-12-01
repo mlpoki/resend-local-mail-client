@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { createAuditWriter } from './core/audit'
 import { createAttachmentService } from './core/attachments'
 import { createDomainService } from './core/domains'
+import { createIdentityService } from './core/identities'
 import type { HttpFetch } from './core/http-bytes'
 import { createSyncService, type SyncService } from './core/sync/service'
 import { createInlineImageInliner, type InlineImageFetch } from './core/sync/inline-images'
@@ -11,6 +12,7 @@ import { planStartupSync } from './core/sync/startup'
 import { createCredentialStore, createSafeStorageProtector, type CredentialStore } from './credentials'
 import { createAttachmentRepository } from './db/attachments.repo'
 import { createDomainRepository } from './db/domains.repo'
+import { createIdentityRepository } from './db/identities.repo'
 import { createMailRepository } from './db/mail.repo'
 import { createSyncStateRepository } from './db/sync-state.repo'
 import { closeDatabase, openDatabase, type MailDatabase } from './db'
@@ -19,6 +21,7 @@ import { createAttachmentHandlers } from './ipc/attachment'
 import { createAddressHandlers } from './ipc/address'
 import { createCredentialHandlers } from './ipc/credential'
 import { createDomainHandlers } from './ipc/domain'
+import { createIdentityHandlers } from './ipc/identity'
 import { createMailDetailHandlers } from './ipc/mail-detail'
 import { createMailFlagHandlers } from './ipc/mail-flags'
 import { createMailLinkHandlers } from './ipc/mail-link'
@@ -228,6 +231,23 @@ function buildServices(archive: MailDatabase): AppServices {
 
     ...createSettingsHandlers({ store: settingsStore }),
     ...createSyncHandlers({ service: sync }),
+
+    /**
+     * Ticket 11: sender identities (`docs/v1-scope.md` §5's four `identity.*` channels).
+     *
+     * No provider is involved on purpose. Whether an identity may be used as From is
+     * read from the local `domains` mirror (`can_send` + `status`), which every domain
+     * refresh keeps current (`技术设计案` §6.2).
+     */
+    ...createIdentityHandlers({
+      service: createIdentityService({
+        domains: domainRepository,
+        repository: createIdentityRepository({ database: archive }),
+        // §7.9: identity writes are user writes, so they land in `audit_logs`.
+        audit,
+        logger: logger.child('identity'),
+      }),
+    }),
 
     /**
      * Ticket 09: the list, its search/filter, its flags, and the address chips.

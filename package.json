@@ -35,7 +35,8 @@
     "e2e:sync": "node scripts/e2e-sync.mjs",
     "e2e:mail-list": "node scripts/e2e-mail-list.mjs",
     "e2e:attachments": "node scripts/e2e-attachments.mjs",
-    "e2e:mail-detail": "node scripts/e2e-mail-detail.mjs"
+    "e2e:mail-detail": "node scripts/e2e-mail-detail.mjs",
+    "e2e:identities": "node scripts/e2e-identities.mjs"
   },
   "dependencies": {
     "better-sqlite3": "13.0.3",

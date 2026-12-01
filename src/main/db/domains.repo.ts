@@ -58,6 +58,7 @@ export interface DomainRepository {
   list(): Domain[]
   findById(id: string): Domain | null
   findByResendId(resendDomainId: string): Domain | null
+  findByName(domainName: string): Domain | null
 }
 
 /** Parses a snapshot column. A malformed value reads as "no data", never a crash. */
@@ -255,6 +256,14 @@ export function createDomainRepository(options: DomainRepositoryOptions): Domain
 
     findByResendId(resendDomainId) {
       const row = readRowByResendId(resendDomainId)
+      return row === undefined ? null : decorate(toDomain(row))
+    },
+
+    findByName(domainName) {
+      // Resend's original capitalization is preserved by upsert.
+      const row = database
+        .prepare('SELECT * FROM domains WHERE domain_name = ? COLLATE NOCASE')
+        .get(domainName.trim()) as DomainRow | undefined
       return row === undefined ? null : decorate(toDomain(row))
     },
   }

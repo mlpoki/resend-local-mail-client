@@ -4,6 +4,7 @@ import CredentialBanner from './components/CredentialBanner.vue'
 import InboxPane from './components/InboxPane.vue'
 import SyncStatus from './components/SyncStatus.vue'
 import Domains from './pages/Domains.vue'
+import Identities from './pages/Identities.vue'
 import MailDetail from './pages/MailDetail.vue'
 import Onboarding from './pages/Onboarding.vue'
 import { useCredentials } from './stores/credentials'
@@ -31,7 +32,7 @@ const sync = useSync()
 
 /** Set when the user declines setup: they are in the shell, without a key. */
 const skippedSetup = ref(false)
-const view = ref<'inbox' | 'domains'>('inbox')
+const view = ref<'inbox' | 'domains' | 'identities'>('inbox')
 
 /**
  * The mail whose detail is open, or `null`.
@@ -119,6 +120,18 @@ function openDomains(): void {
 }
 
 /**
+ * Switches to the identity page.
+ *
+ * No refresh here for the same reason `openDomains` has none: `Identities.vue`
+ * refreshes on mount, and doing both would fire two requests for one navigation.
+ * The page also reads the shared domain store, which the startup watcher and the
+ * domain page already keep current.
+ */
+function openIdentities(): void {
+  view.value = 'identities'
+}
+
+/**
  * Opens one mail.
  *
  * The detail replaces the inbox in the single content slot rather than stacking beside it: the
@@ -170,6 +183,15 @@ function closeMail(): void {
           >
             域名
           </button>
+          <button
+            type="button"
+            class="tab"
+            :data-active="view === 'identities'"
+            data-testid="tab-identities"
+            @click="openIdentities"
+          >
+            发件身份
+          </button>
         </nav>
         <span class="status" :data-configured="credentials.configured.value">
           {{ credentials.configured.value ? '凭据已配置' : '凭据未配置' }}
@@ -207,6 +229,12 @@ function closeMail(): void {
       @configure="openCredentialSetup"
       @open-domains="openDomains"
       @open="onOpenMail"
+    />
+
+    <Identities
+      v-else-if="view === 'identities'"
+      @configure-credentials="openCredentialSetup"
+      @open-domains="openDomains"
     />
 
     <Domains v-else @configure-credentials="openCredentialSetup" />

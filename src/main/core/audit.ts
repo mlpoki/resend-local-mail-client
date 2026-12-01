@@ -41,6 +41,20 @@ export type AuditAction =
    * because the row says `mail.setFlags`.
    */
   | 'mail.setFlags'
+  /**
+   * A sender-identity write (C-01: `identity.create` / `update` / `setDefault`).
+   *
+   * Three actions rather than one `identity.write`, because these are three different
+   * user intents with different consequences — promoting a default changes which address
+   * future replies go out from, and an audit reader must be able to tell that from a
+   * rename. `identity.update` never changes the address (`docs/v1-scope.md` §6.4).
+   *
+   * There is no `identity.delete`: §5 has no removal channel, and the only deletion path
+   * is the domain cascade, which is a `domain` write.
+   */
+  | 'identity.create'
+  | 'identity.update'
+  | 'identity.setDefault'
 
 export interface AuditEntry {
   action: AuditAction
