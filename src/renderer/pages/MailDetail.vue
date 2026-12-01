@@ -40,6 +40,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (event: 'close'): void
+  (event: 'reply', payload: { id: string }): void
 }>()
 
 const store = useMail()
@@ -185,15 +186,26 @@ async function markRead(): Promise<void> {
       <button type="button" class="back" data-testid="detail-back" @click="emit('close')">
         ← 返回列表
       </button>
-      <button
-        v-if="detail !== null && detail.syncStatus !== 'failed'"
-        type="button"
-        class="link"
-        data-testid="detail-mark-read"
-        @click="markRead"
-      >
-        标为已读
-      </button>
+      <div class="head-actions">
+        <button
+          v-if="detail !== null"
+          type="button"
+          class="action"
+          data-testid="detail-reply"
+          @click="emit('reply', { id: detail.id })"
+        >
+          回复
+        </button>
+        <button
+          v-if="detail !== null && detail.syncStatus !== 'failed'"
+          type="button"
+          class="link"
+          data-testid="detail-mark-read"
+          @click="markRead"
+        >
+          标为已读
+        </button>
+      </div>
     </header>
 
     <p v-if="loading" class="state" data-testid="detail-loading">正在读取…</p>
@@ -379,6 +391,12 @@ async function markRead(): Promise<void> {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .back,

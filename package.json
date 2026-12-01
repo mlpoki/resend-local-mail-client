@@ -37,9 +37,14 @@
     "e2e:attachments": "node scripts/e2e-attachments.mjs",
     "e2e:mail-detail": "node scripts/e2e-mail-detail.mjs",
     "e2e:identities": "node scripts/e2e-identities.mjs",
-    "e2e:outbound": "node scripts/e2e-outbound.mjs"
+    "e2e:outbound": "node scripts/e2e-outbound.mjs",
+    "e2e:compose": "node scripts/e2e-compose.mjs"
   },
   "dependencies": {
+    "@tiptap/extension-link": "^3.35.1",
+    "@tiptap/pm": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1",
+    "@tiptap/vue-3": "^3.35.1",
     "better-sqlite3": "13.0.3",
     "dompurify": "3.4.18",
     "resend": "6.37.0",

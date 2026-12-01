@@ -55,7 +55,7 @@ interface AttachmentRow {
  * attachments are all still readable, and the panel is explicitly an advanced surface. Failing
  * closed (returning `[]`) means the worst case is a collapsed, empty panel.
  */
-function parseHeaders(json: string | null): Record<string, string> | null {
+export function parseHeaders(json: string | null): Record<string, string> | null {
   if (json === null) return null
   try {
     const parsed: unknown = JSON.parse(json)
@@ -142,5 +142,56 @@ export function getMailDetail(database: MailDatabase, input: { id: string }): Ma
     messageId: email.message_id,
     inReplyTo: email.in_reply_to,
     syncStatus: toSyncStatus(email.sync_status),
+  }
+}
+
+export interface ReplySourceEmail {
+  id: string
+  fromAddress: string
+  subject: string
+  messageId: string | null
+  headers: Record<string, string> | null
+  recipients: Array<{ address: string; kind: string }>
+}
+
+/** Reads the fields `reply.prepare` needs for one received email, or `null` if absent. */
+export function getReplySourceEmail(
+  database: MailDatabase,
+  emailId: string,
+): ReplySourceEmail | null {
+  const email = database
+    .prepare(
+      `SELECT id, from_address, subject, message_id, headers_json
+         FROM received_emails
+        WHERE id = ?`,
+    )
+    .get(emailId) as
+    | {
+        id: string
+        from_address: string
+        subject: string
+        message_id: string | null
+        headers_json: string | null
+      }
+    | undefined
+
+  if (email === undefined) return null
+
+  const recipients = database
+    .prepare(
+      `SELECT address, kind
+         FROM email_recipients
+        WHERE email_id = ?
+        ORDER BY kind, address`,
+    )
+    .all(email.id) as RecipientRow[]
+
+  return {
+    id: email.id,
+    fromAddress: email.from_address,
+    subject: email.subject,
+    messageId: email.message_id,
+    headers: parseHeaders(email.headers_json),
+    recipients,
   }
 }

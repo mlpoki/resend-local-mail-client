@@ -8,8 +8,11 @@ import Identities from './pages/Identities.vue'
 import MailDetail from './pages/MailDetail.vue'
 import Onboarding from './pages/Onboarding.vue'
 import Outbound from './pages/Outbound.vue'
+import Compose from './pages/Compose.vue'
+import type { OutboundEmail } from '../shared/schemas/outbound-types'
 import { useCredentials } from './stores/credentials'
 import { useDomains } from './stores/domains'
+import { useOutbound } from './stores/outbound'
 import { useSync } from './stores/sync'
 
 /**
@@ -29,11 +32,20 @@ import { useSync } from './stores/sync'
  */
 const credentials = useCredentials()
 const domains = useDomains()
+const outbound = useOutbound()
 const sync = useSync()
 
 /** Set when the user declines setup: they are in the shell, without a key. */
 const skippedSetup = ref(false)
 const view = ref<'inbox' | 'outbound' | 'domains' | 'identities'>('inbox')
+
+type ComposeSession =
+  | { key: number; mode: 'new' }
+  | { key: number; mode: 'reply'; emailId: string }
+  | { key: number; mode: 'draft'; draft: OutboundEmail }
+
+let composeSeq = 0
+const composeSession = ref<ComposeSession | null>(null)
 
 /**
  * The mail whose detail is open, or `null`.
@@ -109,6 +121,12 @@ function openCredentialSetup(): void {
   skippedSetup.value = false
 }
 
+function openInbox(): void {
+  composeSession.value = null
+  openMailId.value = null
+  view.value = 'inbox'
+}
+
 /**
  * Switches to the domain page.
  *
@@ -117,6 +135,7 @@ function openCredentialSetup(): void {
  * watcher above.
  */
 function openDomains(): void {
+  composeSession.value = null
   view.value = 'domains'
 }
 
@@ -129,10 +148,38 @@ function openDomains(): void {
  * domain page already keep current.
  */
 function openIdentities(): void {
+  composeSession.value = null
   view.value = 'identities'
 }
 
 function openOutbound(): void {
+  composeSession.value = null
+  view.value = 'outbound'
+}
+
+function openNewCompose(): void {
+  composeSeq += 1
+  composeSession.value = { key: composeSeq, mode: 'new' }
+}
+
+function openReplyCompose(payload: { id: string }): void {
+  composeSeq += 1
+  composeSession.value = { key: composeSeq, mode: 'reply', emailId: payload.id }
+}
+
+function openDraftCompose(payload: { id: string }): void {
+  const draft = outbound.rows.value.find((row) => row.id === payload.id) ?? null
+  if (draft === null) return
+  composeSeq += 1
+  composeSession.value = { key: composeSeq, mode: 'draft', draft }
+}
+
+function closeCompose(): void {
+  composeSession.value = null
+}
+
+function onComposeSent(): void {
+  composeSession.value = null
   view.value = 'outbound'
 }
 
@@ -173,16 +220,16 @@ function closeMail(): void {
           <button
             type="button"
             class="tab"
-            :data-active="view === 'inbox'"
+            :data-active="view === 'inbox' && composeSession === null"
             data-testid="tab-inbox"
-            @click="view = 'inbox'"
+            @click="openInbox"
           >
             收件箱
           </button>
           <button
             type="button"
             class="tab"
-            :data-active="view === 'outbound'"
+            :data-active="view === 'outbound' && composeSession === null"
             data-testid="tab-outbound"
             @click="openOutbound"
           >
@@ -191,7 +238,7 @@ function closeMail(): void {
           <button
             type="button"
             class="tab"
-            :data-active="view === 'domains'"
+            :data-active="view === 'domains' && composeSession === null"
             data-testid="tab-domains"
             @click="openDomains"
           >
@@ -200,7 +247,7 @@ function closeMail(): void {
           <button
             type="button"
             class="tab"
-            :data-active="view === 'identities'"
+            :data-active="view === 'identities' && composeSession === null"
             data-testid="tab-identities"
             @click="openIdentities"
           >
@@ -210,6 +257,14 @@ function closeMail(): void {
         <span class="status" :data-configured="credentials.configured.value">
           {{ credentials.configured.value ? '凭据已配置' : '凭据未配置' }}
         </span>
+        <button
+          type="button"
+          class="compose-btn"
+          data-testid="btn-compose"
+          @click="openNewCompose"
+        >
+          写信
+        </button>
       </div>
     </header>
 
@@ -227,11 +282,22 @@ function closeMail(): void {
       One content slot, three states. The detail takes the slot rather than opening beside the
       list: see `onOpenMail` above for why, and `openMailId` for why it is not part of `view`.
     -->
+    <Compose
+      v-if="composeSession !== null"
+      :key="composeSession.key"
+      :reply-email-id="composeSession.mode === 'reply' ? composeSession.emailId : null"
+      :initial-draft="composeSession.mode === 'draft' ? composeSession.draft : null"
+      @close="closeCompose"
+      @sent="onComposeSent"
+      @open-domains="openDomains"
+    />
+
     <MailDetail
-      v-if="view === 'inbox' && openMailId !== null"
+      v-else-if="view === 'inbox' && openMailId !== null"
       :key="openMailId"
       :mail-id="openMailId"
       @close="closeMail"
+      @reply="openReplyCompose"
     />
 
     <InboxPane
@@ -245,7 +311,7 @@ function closeMail(): void {
       @open="onOpenMail"
     />
 
-    <Outbound v-else-if="view === 'outbound'" />
+    <Outbound v-else-if="view === 'outbound'" @open-draft="openDraftCompose" />
 
     <Identities
       v-else-if="view === 'identities'"
@@ -338,5 +404,16 @@ h1 {
   border-color: #bfe0c8;
   background: #f0fbf3;
   color: #2f6b45;
+}
+
+.compose-btn {
+  padding: 6px 14px;
+  border: 1px solid #3c6bd4;
+  border-radius: 999px;
+  background: #4c7ce0;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }
 </style>

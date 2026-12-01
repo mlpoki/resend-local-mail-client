@@ -46,6 +46,7 @@ interface Harness {
   root: HTMLElement
   openLink: ReturnType<typeof vi.fn>
   download: ReturnType<typeof vi.fn>
+  onReply: ReturnType<typeof vi.fn>
   rerender: () => Promise<void>
   destroy: () => void
   query: (testid: string) => HTMLElement | null
@@ -99,9 +100,10 @@ async function mount(payload: MailDetailData): Promise<Harness> {
   const root = document.createElement('div')
   document.body.appendChild(root)
 
+  const onReply = vi.fn()
   let current = payload
   const app = createApp({
-    render: () => h(MailDetail, { mailId: current.id }),
+    render: () => h(MailDetail, { mailId: current.id, onReply }),
   })
   app.mount(root)
   await flush()
@@ -113,6 +115,7 @@ async function mount(payload: MailDetailData): Promise<Harness> {
     root,
     openLink,
     download,
+    onReply,
     async rerender() {
       current = { ...current }
       await nextTick()
@@ -372,5 +375,14 @@ describe('the unstable-body guard', () => {
     // Shown verbatim as text; it must not have become an element.
     expect(pre?.querySelector('img')).toBeNull()
     expect(pre?.textContent).toContain('<img')
+  })
+})
+
+describe('the reply entry (C-06)', () => {
+  it('emits reply with the opened mail id when clicking 回复', async () => {
+    harness = await mount(detail({ id: 'mail-42' }))
+
+    await harness.click('detail-reply')
+    expect(harness.onReply).toHaveBeenCalledWith({ id: 'mail-42' })
   })
 })

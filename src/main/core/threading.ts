@@ -90,7 +90,7 @@ export function parseMessageIdList(raw: string | null | undefined): string[] {
  * is `Record<string, string>` and nothing guarantees that forever (the same reason
  * `mail.repo` had to read `message-id` this way).
  */
-function headerValue(headers: Record<string, string> | null, name: string): string | null {
+export function headerValue(headers: Record<string, string> | null, name: string): string | null {
   if (headers === null) return null
   const wanted = name.toLowerCase()
   for (const [key, value] of Object.entries(headers)) {

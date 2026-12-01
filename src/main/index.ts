@@ -6,6 +6,7 @@ import { createAttachmentService } from './core/attachments'
 import { createDomainService } from './core/domains'
 import { createIdentityService } from './core/identities'
 import { createOutboundDraftService } from './core/outbound'
+import { createReplyService } from './core/reply'
 import { createResolveUnknownService } from './core/resolve-unknown'
 import { createSendService } from './core/send'
 import type { HttpFetch } from './core/http-bytes'
@@ -16,6 +17,7 @@ import { createCredentialStore, createSafeStorageProtector, type CredentialStore
 import { createAttachmentRepository } from './db/attachments.repo'
 import { createDomainRepository } from './db/domains.repo'
 import { createIdentityRepository } from './db/identities.repo'
+import { getReplySourceEmail } from './db/mail-detail.query'
 import { createMailRepository } from './db/mail.repo'
 import { createOutboundRepository } from './db/outbound.repo'
 import { createSyncStateRepository } from './db/sync-state.repo'
@@ -34,6 +36,7 @@ import { createOutboundDraftHandlers } from './ipc/outbound-draft'
 import { createOutboundListHandlers } from './ipc/outbound-list'
 import { createOutboundResolveHandlers } from './ipc/outbound-resolve'
 import { createOutboundSendHandlers } from './ipc/outbound-send'
+import { createReplyHandlers } from './ipc/reply'
 import { createSettingsHandlers } from './ipc/settings'
 import { createSyncHandlers } from './ipc/sync'
 import { createIpcRouter, registerIpcHandlers, type IpcHandlerMap } from './ipc/registry'
@@ -217,6 +220,11 @@ function buildServices(archive: MailDatabase): AppServices {
     audit,
     logger: logger.child('outbound'),
   })
+  const replyService = createReplyService({
+    readEmail: (emailId) => getReplySourceEmail(archive, emailId),
+    domains: domainRepository,
+    identities: identityRepository,
+  })
 
   const sync = createSyncService({
     provider: () => providerFromStore(store),
@@ -301,6 +309,7 @@ function buildServices(archive: MailDatabase): AppServices {
     ...createOutboundSendHandlers({ service: sendService }),
     ...createOutboundListHandlers({ repository: outboundRepository }),
     ...createOutboundResolveHandlers({ service: resolveUnknownService }),
+    ...createReplyHandlers({ service: replyService }),
 
     /**
      * Ticket 09: the list, its search/filter, its flags, and the address chips.
