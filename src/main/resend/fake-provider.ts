@@ -1,5 +1,6 @@
 import { AppErrorException } from '../../shared/errors'
 import { mapDomainFailure, type SdkFailureLike } from './domain-errors'
+import { mapSendFailure } from './errors'
 import { normaliseDisposition } from './disposition'
 import { mapRecordStatus } from '../core/domain-status'
 import type { DomainRecord } from '../../shared/schemas/domain-types'
@@ -13,7 +14,10 @@ import type {
   InboundProvider,
   InboundSummary,
   ListInboundInput,
+  OutboundProvider,
   ProviderDomain,
+  SendEmailRequest,
+  SendEmailResponse,
 } from './provider'
 
 /**
@@ -97,6 +101,13 @@ export interface FakeProviderOptions {
   timeoutMs?: number | undefined
   /** Makes `createDomain` answer with the id of an already-listed domain. */
   duplicateIds?: boolean | undefined
+  /**
+   * Queued outcomes for `sendEmail`, consumed in order. Once exhausted,
+   * subsequent calls return an incrementing fake `resendEmailId`.
+   */
+  sendOutcomes?: Array<{ id: string } | { error: unknown }> | undefined
+  /** Invoked whenever `sendEmail` is called, before outcome evaluation. */
+  onSend?: ((input: SendEmailRequest) => void) | undefined
 }
 
 /** One attachment as the receiving detail embeds it (no download URL). */
@@ -237,7 +248,9 @@ function toProviderDomain(stored: StoredDomain, withRecords: boolean): ProviderD
   }
 }
 
-export function createFakeProvider(options: FakeProviderOptions = {}): DomainProvider & InboundProvider {
+export function createFakeProvider(
+  options: FakeProviderOptions = {},
+): DomainProvider & InboundProvider & OutboundProvider {
   const domains: StoredDomain[] = (options.seed ?? []).map((seed) => ({
     seed,
     records: (seed.records ?? []).map(toRecord),
@@ -250,6 +263,8 @@ export function createFakeProvider(options: FakeProviderOptions = {}): DomainPro
   let remainingListFailures = options.failListTimes?.count ?? 0
   /** Receiving MX is only present when the create asked for it (measured shape). */
   let createdCounter = 0
+  let sentCounter = 0
+  const sendOutcomes = [...(options.sendOutcomes ?? [])]
   const stallMs = options.stallMs ?? 0
   const timeoutMs = options.timeoutMs
 
@@ -410,6 +425,31 @@ export function createFakeProvider(options: FakeProviderOptions = {}): DomainPro
         throw failure({ statusCode: 404, name: 'not_found', message: 'Attachment not found' })
       }
       return toAttachmentDownload(found, emailId)
+    },
+
+    async sendEmail(input: SendEmailRequest): Promise<SendEmailResponse> {
+      options.onSend?.(input)
+
+      if (stallMs > 0) {
+        if (timeoutMs !== undefined && stallMs > timeoutMs) {
+          await new Promise((resolve) => setTimeout(resolve, timeoutMs))
+          throw mapSendFailure(
+            Object.assign(new Error('Resend did not respond in time'), { name: 'AbortError' }),
+          )
+        }
+        await new Promise((resolve) => setTimeout(resolve, stallMs))
+      }
+
+      const nextOutcome = sendOutcomes.shift()
+      if (nextOutcome !== undefined) {
+        if ('error' in nextOutcome) {
+          throw mapSendFailure(nextOutcome.error)
+        }
+        return { resendEmailId: nextOutcome.id }
+      }
+
+      sentCounter += 1
+      return { resendEmailId: `re_fake_sent_${sentCounter}` }
     },
   }
 }

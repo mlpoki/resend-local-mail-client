@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 export const outboundDraftInput = z.strictObject({
+  id: z.string().min(1).optional(),
   from: z.string().min(1),
   to: z.array(z.string().min(1)).min(1),
   cc: z.array(z.string().min(1)).optional(),
@@ -27,6 +28,7 @@ export type OutboundUnknownDecision = (typeof OUTBOUND_UNKNOWN_DECISIONS)[number
 export const outboundResolveUnknownInput = z.strictObject({
   id: z.string().min(1),
   decision: z.enum(OUTBOUND_UNKNOWN_DECISIONS),
+  confirmed: z.literal(true),
 })
 
 export type OutboundDraftInput = z.infer<typeof outboundDraftInput>

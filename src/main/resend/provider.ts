@@ -169,5 +169,26 @@ export interface InboundProvider {
   getInboundAttachment(emailId: string, attachmentId: string): Promise<DownloadableAttachment>
 }
 
-/** Both halves, which is what production builds. */
-export type ResendProvider = DomainProvider & InboundProvider
+export interface SendEmailRequest {
+  from: string
+  to: string[]
+  cc?: string[] | undefined
+  bcc?: string[] | undefined
+  replyTo?: string | undefined
+  subject: string
+  text?: string | undefined
+  html?: string | undefined
+  headers?: Record<string, string> | undefined
+  idempotencyKey: string
+}
+
+export interface SendEmailResponse {
+  resendEmailId: string
+}
+
+export interface OutboundProvider {
+  sendEmail(input: SendEmailRequest): Promise<SendEmailResponse>
+}
+
+/** All three halves, which is what production builds. */
+export type ResendProvider = DomainProvider & InboundProvider & OutboundProvider

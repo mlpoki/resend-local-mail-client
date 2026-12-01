@@ -55,6 +55,11 @@ export type AuditAction =
   | 'identity.create'
   | 'identity.update'
   | 'identity.setDefault'
+  | 'outbound.draft'
+  | 'outbound.send'
+  | 'outbound.resolveUnknown.accept'
+  | 'outbound.resolveUnknown.resend'
+  | 'outbound.startupDowngrade'
 
 export interface AuditEntry {
   action: AuditAction

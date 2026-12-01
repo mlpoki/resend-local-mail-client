@@ -3,6 +3,7 @@ import { AppErrorException } from '../../shared/errors'
 import { mapRecordStatus } from '../core/domain-status'
 import type { DomainRecord } from '../../shared/schemas/domain-types'
 import { mapDomainFailure } from './domain-errors'
+import { mapSendFailure, SendProviderError } from './errors'
 import { normaliseDisposition } from './disposition'
 import type {
   CreateDomainRequest,
@@ -14,7 +15,10 @@ import type {
   InboundProvider,
   InboundSummary,
   ListInboundInput,
+  OutboundProvider,
   ProviderDomain,
+  SendEmailRequest,
+  SendEmailResponse,
 } from './provider'
 
 /**
@@ -250,13 +254,22 @@ function toDownloadable(attachment: SdkAttachmentLike): DownloadableAttachment {
   }
 }
 
-export function createSdkProvider(options: SdkProviderOptions): DomainProvider & InboundProvider {
+export function createSdkProvider(
+  options: SdkProviderOptions,
+): DomainProvider & InboundProvider & OutboundProvider {
   const timeoutMs = options.timeoutMs ?? DEFAULT_DOMAIN_TIMEOUT_MS
   const baseUrl = options.baseUrl ?? process.env['RESEND_BASE_URL']
   const client = new Resend(options.apiKey, baseUrl !== undefined ? { baseUrl } : {})
 
-  /** Runs one SDK call under a bound, mapping a timeout to `NETWORK_ERROR`. */
-  async function bounded<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  /** Runs one SDK call under a bound, mapping a timeout via the caller's factory. */
+  async function bounded<T>(
+    run: (signal: AbortSignal) => Promise<T>,
+    onTimeout: () => Error = () =>
+      new AppErrorException(
+        'NETWORK_ERROR',
+        'Resend 没有在限定时间内响应，请检查网络后重试。',
+      ),
+  ): Promise<T> {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -267,12 +280,7 @@ export function createSdkProvider(options: SdkProviderOptions): DomainProvider &
             controller.abort()
             // §8 lists 超时 under NETWORK_ERROR, and the domain page has no
             // cancel button: without a bound it would sit on "正在验证…" forever.
-            reject(
-              new AppErrorException(
-                'NETWORK_ERROR',
-                'Resend 没有在限定时间内响应，请检查网络后重试。',
-              ),
-            )
+            reject(onTimeout())
           }, timeoutMs)
           timer.unref?.()
         }),
@@ -419,5 +427,60 @@ export function createSdkProvider(options: SdkProviderOptions): DomainProvider &
       )
       return toDownloadable(assertOk(response) as SdkAttachmentLike)
     },
+
+    // ---- outbound -------------------------------------------------------
+
+    async sendEmail(input: SendEmailRequest): Promise<SendEmailResponse> {
+      const payload = buildSdkSendPayload(input)
+      let response: { data: { id: string } | null; error: SdkFailure | null }
+      try {
+        response = await bounded(
+          (signal) =>
+            client.emails.send(payload, {
+              idempotencyKey: input.idempotencyKey,
+              signal,
+            }),
+          () =>
+            new SendProviderError(
+              'NETWORK_ERROR',
+              'Resend 没有在限定时间内响应发送请求。',
+              'unknown',
+              null,
+              'ETIMEDOUT',
+            ),
+        )
+      } catch (error) {
+        throw mapSendFailure(error)
+      }
+
+      if (response.error !== null && response.error !== undefined) {
+        throw mapSendFailure(response.error)
+      }
+      if (response.data === null || typeof response.data.id !== 'string' || response.data.id.length === 0) {
+        throw new SendProviderError('UNKNOWN_ERROR', 'Resend 返回了空的发送响应', 'unknown')
+      }
+      return { resendEmailId: response.data.id }
+    },
   }
+}
+
+function buildSdkSendPayload(input: SendEmailRequest) {
+  const base = {
+    from: input.from,
+    to: input.to,
+    subject: input.subject,
+    ...(input.cc !== undefined && input.cc.length > 0 ? { cc: input.cc } : {}),
+    ...(input.bcc !== undefined && input.bcc.length > 0 ? { bcc: input.bcc } : {}),
+    ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
+    ...(input.headers !== undefined && Object.keys(input.headers).length > 0
+      ? { headers: input.headers }
+      : {}),
+  }
+  if (input.html !== undefined && input.text !== undefined) {
+    return { ...base, html: input.html, text: input.text }
+  }
+  if (input.html !== undefined) {
+    return { ...base, html: input.html }
+  }
+  return { ...base, text: input.text ?? '' }
 }

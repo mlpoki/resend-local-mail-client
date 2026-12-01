@@ -4,14 +4,14 @@
 
 **Blocked by:** 11、05、01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 草稿落库、幂等键唯一、收件人按 to/cc/bcc 分行；空收件人被拒
-- [ ] 真发送成功写 `resend_email_id` + `accepted_at` + `audit_logs`
-- [ ] 超时 / 5xx → `unknown` 且不重试；`ECONNREFUSED` 重试 3 次后 `failed`；域名不可发返回 `DOMAIN_NOT_VERIFIED`
-- [ ] 已发送页五种状态各自文案；`accepted` 与投递时间分列，无事件时投递显示「未知」
-- [ ] 人工接受写 `accepted` + 空 ID + `error_code='MANUAL_ACCEPTED'`，显示「接受（人工确认）」
-- [ ] 两个人工出口都需二次确认；重发生成新记录，旧记录保持 `unknown`
+- [x] 草稿落库、幂等键唯一、收件人按 to/cc/bcc 分行；空收件人被拒
+- [x] 真发送成功写 `resend_email_id` + `accepted_at` + `audit_logs`
+- [x] 超时 / 5xx → `unknown` 且不重试；`ECONNREFUSED` 重试 3 次后 `failed`；域名不可发返回 `DOMAIN_NOT_VERIFIED`
+- [x] 已发送页五种状态各自文案；`accepted` 与投递时间分列，无事件时投递显示「未知」
+- [x] 人工接受写 `accepted` + 空 ID + `error_code='MANUAL_ACCEPTED'`，显示「接受（人工确认）」
+- [x] 两个人工出口都需二次确认；重发生成新记录，旧记录保持 `unknown`
 
 **Spec:** C-03、C-04、C-07、C-08、C-09
 

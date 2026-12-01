@@ -1,10 +1,13 @@
 import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { createAuditWriter } from './core/audit'
+import { auditAction, createAuditWriter } from './core/audit'
 import { createAttachmentService } from './core/attachments'
 import { createDomainService } from './core/domains'
 import { createIdentityService } from './core/identities'
+import { createOutboundDraftService } from './core/outbound'
+import { createResolveUnknownService } from './core/resolve-unknown'
+import { createSendService } from './core/send'
 import type { HttpFetch } from './core/http-bytes'
 import { createSyncService, type SyncService } from './core/sync/service'
 import { createInlineImageInliner, type InlineImageFetch } from './core/sync/inline-images'
@@ -14,6 +17,7 @@ import { createAttachmentRepository } from './db/attachments.repo'
 import { createDomainRepository } from './db/domains.repo'
 import { createIdentityRepository } from './db/identities.repo'
 import { createMailRepository } from './db/mail.repo'
+import { createOutboundRepository } from './db/outbound.repo'
 import { createSyncStateRepository } from './db/sync-state.repo'
 import { closeDatabase, openDatabase, type MailDatabase } from './db'
 import { getLogger, initAppLogger } from './log'
@@ -26,6 +30,10 @@ import { createMailDetailHandlers } from './ipc/mail-detail'
 import { createMailFlagHandlers } from './ipc/mail-flags'
 import { createMailLinkHandlers } from './ipc/mail-link'
 import { createMailListHandlers } from './ipc/mail-list'
+import { createOutboundDraftHandlers } from './ipc/outbound-draft'
+import { createOutboundListHandlers } from './ipc/outbound-list'
+import { createOutboundResolveHandlers } from './ipc/outbound-resolve'
+import { createOutboundSendHandlers } from './ipc/outbound-send'
 import { createSettingsHandlers } from './ipc/settings'
 import { createSyncHandlers } from './ipc/sync'
 import { createIpcRouter, registerIpcHandlers, type IpcHandlerMap } from './ipc/registry'
@@ -165,10 +173,50 @@ function buildServices(archive: MailDatabase): AppServices {
   // fatal before this point, so the writer always has its table.
   const audit = createAuditWriter({ database: archive })
   const domainRepository = createDomainRepository({ database: archive })
+  const identityRepository = createIdentityRepository({ database: archive })
   const mailRepository = createMailRepository({ database: archive })
+  const outboundRepository = createOutboundRepository({ database: archive })
   const attachmentRepository = createAttachmentRepository({ database: archive })
   const syncState = createSyncStateRepository({ database: archive })
   const settingsStore = createSettingsStore({ database: archive })
+
+  // §6.1 rule 4 & §7.9: any send left mid-flight from a prior crash becomes `unknown` and is audited.
+  const downgradedIds = outboundRepository.downgradeStaleSending()
+  if (downgradedIds.length > 0) {
+    for (const staleId of downgradedIds) {
+      auditAction(audit, logger.child('outbound'), {
+        action: 'outbound.startupDowngrade',
+        actor: 'system',
+        target: staleId,
+        result: 'ok',
+      })
+    }
+    logger.warn({
+      module: 'outbound',
+      operation: 'startup.downgrade',
+      message: `Downgraded ${String(downgradedIds.length)} stale sending record(s) to unknown`,
+    })
+  }
+
+  const outboundDraftService = createOutboundDraftService({
+    repository: outboundRepository,
+    identities: identityRepository,
+    audit,
+    logger: logger.child('outbound'),
+  })
+  const sendService = createSendService({
+    repository: outboundRepository,
+    domains: domainRepository,
+    provider: () => providerFromStore(store),
+    audit,
+    logger: logger.child('outbound'),
+  })
+  const resolveUnknownService = createResolveUnknownService({
+    repository: outboundRepository,
+    sendService,
+    audit,
+    logger: logger.child('outbound'),
+  })
 
   const sync = createSyncService({
     provider: () => providerFromStore(store),
@@ -242,12 +290,17 @@ function buildServices(archive: MailDatabase): AppServices {
     ...createIdentityHandlers({
       service: createIdentityService({
         domains: domainRepository,
-        repository: createIdentityRepository({ database: archive }),
+        repository: identityRepository,
         // §7.9: identity writes are user writes, so they land in `audit_logs`.
         audit,
         logger: logger.child('identity'),
       }),
     }),
+
+    ...createOutboundDraftHandlers({ service: outboundDraftService }),
+    ...createOutboundSendHandlers({ service: sendService }),
+    ...createOutboundListHandlers({ repository: outboundRepository }),
+    ...createOutboundResolveHandlers({ service: resolveUnknownService }),
 
     /**
      * Ticket 09: the list, its search/filter, its flags, and the address chips.

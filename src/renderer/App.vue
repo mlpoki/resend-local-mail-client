@@ -7,6 +7,7 @@ import Domains from './pages/Domains.vue'
 import Identities from './pages/Identities.vue'
 import MailDetail from './pages/MailDetail.vue'
 import Onboarding from './pages/Onboarding.vue'
+import Outbound from './pages/Outbound.vue'
 import { useCredentials } from './stores/credentials'
 import { useDomains } from './stores/domains'
 import { useSync } from './stores/sync'
@@ -32,7 +33,7 @@ const sync = useSync()
 
 /** Set when the user declines setup: they are in the shell, without a key. */
 const skippedSetup = ref(false)
-const view = ref<'inbox' | 'domains' | 'identities'>('inbox')
+const view = ref<'inbox' | 'outbound' | 'domains' | 'identities'>('inbox')
 
 /**
  * The mail whose detail is open, or `null`.
@@ -131,6 +132,10 @@ function openIdentities(): void {
   view.value = 'identities'
 }
 
+function openOutbound(): void {
+  view.value = 'outbound'
+}
+
 /**
  * Opens one mail.
  *
@@ -173,6 +178,15 @@ function closeMail(): void {
             @click="view = 'inbox'"
           >
             收件箱
+          </button>
+          <button
+            type="button"
+            class="tab"
+            :data-active="view === 'outbound'"
+            data-testid="tab-outbound"
+            @click="openOutbound"
+          >
+            已发送
           </button>
           <button
             type="button"
@@ -230,6 +244,8 @@ function closeMail(): void {
       @open-domains="openDomains"
       @open="onOpenMail"
     />
+
+    <Outbound v-else-if="view === 'outbound'" />
 
     <Identities
       v-else-if="view === 'identities'"
