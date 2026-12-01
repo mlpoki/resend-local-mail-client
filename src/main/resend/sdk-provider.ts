@@ -259,6 +259,7 @@ export function createSdkProvider(
 ): DomainProvider & InboundProvider & OutboundProvider {
   const timeoutMs = options.timeoutMs ?? DEFAULT_DOMAIN_TIMEOUT_MS
   const baseUrl = options.baseUrl ?? process.env['RESEND_BASE_URL']
+  const effectiveBaseUrl = (baseUrl ?? 'https://api.resend.com').replace(/\/$/, '')
   const client = new Resend(options.apiKey, baseUrl !== undefined ? { baseUrl } : {})
 
   /** Runs one SDK call under a bound, mapping a timeout via the caller's factory. */
@@ -432,12 +433,22 @@ export function createSdkProvider(
 
     async sendEmail(input: SendEmailRequest): Promise<SendEmailResponse> {
       const payload = buildSdkSendPayload(input)
-      let response: { data: { id: string } | null; error: SdkFailure | null }
+      // Resend's SDK catches all fetch failures internally and returns an opaque
+      // `{ statusCode: null, message: 'Unable to fetch data...' }`, stripping
+      // transport codes like `ECONNREFUSED` / `ENOTFOUND` needed by ADR-0004.
+      // Calling `fetch` directly inside the provider boundary preserves `cause.code`.
+      let response: Response
       try {
         response = await bounded(
           (signal) =>
-            client.emails.send(payload, {
-              idempotencyKey: input.idempotencyKey,
+            fetch(`${effectiveBaseUrl}/emails`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${options.apiKey}`,
+                'Content-Type': 'application/json',
+                'Idempotency-Key': input.idempotencyKey,
+              },
+              body: JSON.stringify(payload),
               signal,
             }),
           () =>
@@ -453,13 +464,32 @@ export function createSdkProvider(
         throw mapSendFailure(error)
       }
 
-      if (response.error !== null && response.error !== undefined) {
-        throw mapSendFailure(response.error)
+      let parsed: unknown = null
+      try {
+        const raw = await response.text()
+        if (raw.length > 0) parsed = JSON.parse(raw)
+      } catch {
+        parsed = null
       }
-      if (response.data === null || typeof response.data.id !== 'string' || response.data.id.length === 0) {
+
+      if (!response.ok) {
+        const shape =
+          typeof parsed === 'object' && parsed !== null ? (parsed as SdkFailure) : {}
+        throw mapSendFailure({
+          statusCode: typeof shape.statusCode === 'number' ? shape.statusCode : response.status,
+          name: shape.name ?? null,
+          message: shape.message ?? (response.statusText || null),
+        })
+      }
+
+      const id =
+        typeof parsed === 'object' && parsed !== null && 'id' in parsed
+          ? (parsed as { id?: unknown }).id
+          : undefined
+      if (typeof id !== 'string' || id.length === 0) {
         throw new SendProviderError('UNKNOWN_ERROR', 'Resend 返回了空的发送响应', 'unknown')
       }
-      return { resendEmailId: response.data.id }
+      return { resendEmailId: id }
     },
   }
 }
@@ -471,7 +501,7 @@ function buildSdkSendPayload(input: SendEmailRequest) {
     subject: input.subject,
     ...(input.cc !== undefined && input.cc.length > 0 ? { cc: input.cc } : {}),
     ...(input.bcc !== undefined && input.bcc.length > 0 ? { bcc: input.bcc } : {}),
-    ...(input.replyTo !== undefined ? { replyTo: input.replyTo } : {}),
+    ...(input.replyTo !== undefined ? { reply_to: input.replyTo } : {}),
     ...(input.headers !== undefined && Object.keys(input.headers).length > 0
       ? { headers: input.headers }
       : {}),

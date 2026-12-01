@@ -187,3 +187,23 @@ runOutboundProviderParity(
     return createSdkProvider({ apiKey: 're_TEST', baseUrl: stub.baseUrl, timeoutMs: 50 })
   },
 )
+
+describe('sdk outbound ECONNREFUSED classification', () => {
+  it('surfaces ECONNREFUSED as retryable_before_reach instead of swallowing fetch cause', async () => {
+    const stub = await startSendStub(() => ({ status: 200, body: { id: 'never' } }))
+    const closedUrl = stub.baseUrl
+    await stub.close()
+
+    const provider = createSdkProvider({ apiKey: 're_TEST', baseUrl: closedUrl })
+    let caught: unknown
+    try {
+      await provider.sendEmail(sampleRequest)
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(SendProviderError)
+    expect((caught as SendProviderError).code).toBe('NETWORK_ERROR')
+    expect((caught as SendProviderError).disposition).toBe('retryable_before_reach')
+    expect((caught as SendProviderError).transportCode).toBe('ECONNREFUSED')
+  })
+})
