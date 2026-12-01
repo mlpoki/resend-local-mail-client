@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { describeCode } from '../lib/api'
 import { useDomains } from '../stores/domains'
 import { useIdentities } from '../stores/identities'
@@ -9,7 +9,6 @@ import {
   editDirty,
   emptyStateText,
   identityBadge,
-  isSelectableAsFrom,
   replyToLabel,
   senderLabel,
   unusableHint,
@@ -29,17 +28,13 @@ import type { SenderIdentity } from '../../shared/schemas/identity-types'
  *     the address as text with a one-line explanation and an "新建" shortcut. A
  *     disabled field that silently refuses an edit is how a user concludes the app is
  *     broken.
- *  2. **An unusable identity is listed, greyed, and its From control is disabled.**
- *     C-02's checkbox in two halves. The hint names the reason, so the disabled
- *     control is not a dead end.
+ *  2. An unusable identity stays in the list with an explanation.
  *  3. **The create form previews the consequence.** Typing an address under an
  *     unverified domain is allowed (C-01 saves it) and produces an unusable identity;
  *     saying so while typing is cheaper than discovering it after.
  *
- * The page also owns the domains store read, because `addressWarning` and the empty
- * state both need to know which domains exist. It reads the store rather than calling
- * the channel again: `/domains` already refreshed it, and a second refresh here would
- * fight it for the same `loading` flag.
+ * The shared domain store supplies the create form's preview. When it changes,
+ * re-read the identities so the list reflects the updated local mirror.
  */
 const emit = defineEmits<{
   (event: 'configure-credentials'): void
@@ -66,9 +61,11 @@ const empty = computed(() => emptyStateText(domains.domains.value))
 
 onMounted(() => {
   void identities.refresh()
-  // Read the domains too, but only if nobody has: `useDomains` is shared, and a
-  // refresh here would blank the domain page's own in-flight state.
-  if (!domains.loaded.value) void domains.refresh()
+  if (!domains.loaded.value && !domains.loading.value) void domains.refresh()
+})
+
+watch(domains.domains, () => {
+  void identities.refresh()
 })
 
 function resetCreate(): void {
@@ -132,7 +129,7 @@ async function submitEdit(): Promise<void> {
     displayName: editName.value.trim().length === 0 ? null : editName.value.trim(),
     replyTo: editReplyTo.value.trim().length === 0 ? null : editReplyTo.value.trim(),
   })
-  if (outcome.ok) cancelEdit()
+  if (outcome.ok && editingId.value === row.id) cancelEdit()
 }
 
 /** Switches the open edit form to a fresh create, keeping the address prefilled. */
@@ -153,7 +150,7 @@ async function promote(id: string): Promise<void> {
         <h2 id="identities-title">发件身份</h2>
         <p class="hint">
           这里登记的是本应用可以拿来发信的地址。地址本身不能改——要换地址请新建一个；
-          显式名称与回复地址可以随时修改。
+          显示名与回复地址可以随时修改。
         </p>
       </div>
       <button type="button" class="link" :disabled="identities.loading.value" @click="identities.refresh()">
@@ -281,18 +278,6 @@ async function promote(id: string): Promise<void> {
           </div>
 
           <div class="row-actions">
-            <!-- The From control's real rule: disabled, with the reason on the row. -->
-            <select
-              class="from-select"
-              :disabled="!isSelectableAsFrom(identity)"
-              :title="unusableHint(identity) ?? '可作为发件人'"
-              :data-testid="`from-select-${identity.emailAddress}`"
-            >
-              <option :value="identity.emailAddress">
-                {{ isSelectableAsFrom(identity) ? '可用作 From' : '不可用作 From' }}
-              </option>
-            </select>
-
             <button
               v-if="!identity.isDefault"
               type="button"
@@ -316,7 +301,6 @@ async function promote(id: string): Promise<void> {
           <span>回复地址 {{ replyToLabel(identity) }}</span>
         </p>
 
-        <!-- Why the From control refuses this row — never a silent dead end. -->
         <p
           v-if="unusableHint(identity) !== null"
           class="notice"
@@ -337,7 +321,7 @@ async function promote(id: string): Promise<void> {
             <span class="mono">{{ identity.emailAddress }}</span>
             <span class="edit-address-note">地址不可改</span>
             <button type="button" class="inline-link" data-testid="edit-new-instead" @click="startCreateFrom(identity)">
-              要点别的新建一个
+              新建其他地址
             </button>
           </p>
 
@@ -652,30 +636,11 @@ button:disabled {
   color: #7a5a15;
 }
 
-.badge[data-tone='muted'] {
-  color: #7d889c;
-}
-
 .row-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.from-select {
-  padding: 5px 8px;
-  border: 1px solid #c6d0e0;
-  border-radius: 8px;
-  background: #ffffff;
-  font-size: 12px;
-  color: #3a465c;
-}
-
-.from-select:disabled {
-  border-style: dashed;
-  background: #f6f8fc;
-  color: #8d97a8;
 }
 
 .action {

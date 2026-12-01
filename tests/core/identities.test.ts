@@ -109,7 +109,7 @@ describe('identity service · create', () => {
     expect(created.isDefault).toBe(false)
     expect(created.createdAt).toBe(NOW().toISOString())
     expect(auditRows).toEqual([
-      { action: 'identity.create', actor: 'user', target: 'hello@example.com', result: 'ok' },
+      { action: 'identity.create', actor: 'user', target: created.id, result: 'ok' },
     ])
   })
 
@@ -253,7 +253,7 @@ describe('identity service · setDefault', () => {
     expect(auditRows.at(-1)).toMatchObject({
       action: 'identity.setDefault',
       actor: 'user',
-      target: 'b@example.com',
+      target: second.id,
       result: 'ok',
     })
   })
@@ -358,6 +358,9 @@ describe('identity service · audit', () => {
 
     expect(auditRows.map((entry) => entry.result)).toEqual(['failed', 'failed', 'ok', 'failed'])
     expect(auditRows.every((entry) => entry.action === 'identity.create')).toBe(true)
+    expect(auditRows.filter((entry) => entry.result === 'failed').map((entry) => entry.target)).toEqual([
+      undefined, undefined, undefined,
+    ])
   })
 
   it('records a refused address change even though nothing was written', async () => {
@@ -368,7 +371,7 @@ describe('identity service · audit', () => {
     await codeOf(() => service.update({ id: created.id, emailAddress: 'other@example.com' }))
 
     expect(auditRows).toEqual([
-      { action: 'identity.update', actor: 'user', target: 'hello@example.com', result: 'failed' },
+      { action: 'identity.update', actor: 'user', target: created.id, result: 'failed' },
     ])
   })
 

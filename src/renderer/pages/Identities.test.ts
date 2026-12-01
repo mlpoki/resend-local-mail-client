@@ -9,8 +9,8 @@ import type { SenderIdentity } from '../../shared/schemas/identity-types'
  * The identity page, driven through the real component (C-02).
  *
  * The rules themselves are unit-tested in `identity-view.test.ts`; what this file
- * covers is the wiring a pure function cannot prove — that the disabled From control
- * is on the *unusable* row, that saving an edit goes through `identity.update` with
+ * covers is the component wiring: an unavailable identity is identified in the list,
+ * saving an edit goes through `identity.update` with
  * only the two editable fields, and that the address is present as text but not as an
  * input. Those are exactly the ways a correct rule can be attached to the wrong
  * element.
@@ -189,30 +189,57 @@ describe('identity page · empty state', () => {
 
     harness.destroy()
   })
+
+  it('does not promise sending when all configured domains are still pending', async () => {
+    const harness = await mount({
+      identities: [],
+      domains: [domain({ status: 'pending_dns' })],
+    })
+
+    expect(harness.text('identities-empty')).toContain('验证')
+    expect(harness.text('identities-empty')).not.toContain('已经可以用了')
+    harness.destroy()
+  })
 })
 
 describe('identity page · the unusable row', () => {
-  it('is still rendered, with its From control disabled', async () => {
-    // C-02 in one assertion: the row is listed (not hidden) and cannot be chosen.
+  it('updates From availability when the shared domain refresh finishes', async () => {
+    const harness = await mount()
+    const row = () => harness.root.querySelector('.row')
+    expect(row()?.getAttribute('data-usable')).toBe('true')
+
+    harness.api.domains.mockResolvedValueOnce({ ok: true, data: [domain({ status: 'failed' })] })
+    harness.api.list.mockResolvedValueOnce({
+      ok: true,
+      data: [identity({ domainStatus: 'failed', usableForFrom: false })],
+    })
+    const { useDomains } = await import('../stores/domains')
+    await useDomains().refresh()
+    await flush()
+
+    expect(row()?.getAttribute('data-usable')).toBe('false')
+    expect(harness.text('unusable-notice')).toContain('验证失败')
+    harness.destroy()
+  })
+
+  it('lists a pending identity as unavailable for From', async () => {
     const harness = await mount({
       identities: [identity({ id: 'bad', emailAddress: 'hi@pending.example', domainStatus: 'pending_dns', usableForFrom: false })],
       domains: [domain({ id: 'd-2', name: 'pending.example', status: 'pending_dns' })],
     })
 
-    const select = harness.query('from-select-hi@pending.example') as HTMLSelectElement | null
-    expect(select).not.toBeNull()
-    expect(select?.disabled).toBe(true)
-    // The reason is on the page, not only in a tooltip.
+    const row = harness.root.querySelector('.row[data-address="hi@pending.example"]')
+    expect(row?.getAttribute('data-usable')).toBe('false')
+    expect(row?.querySelector('.badge')?.textContent).toContain('域名未验证')
     expect(harness.text('unusable-notice')).toContain('验证')
 
     harness.destroy()
   })
 
-  it('leaves a usable row selectable', async () => {
+  it('shows a verified sendable identity as available', async () => {
     const harness = await mount()
 
-    const select = harness.query('from-select-hello@example.com') as HTMLSelectElement | null
-    expect(select?.disabled).toBe(false)
+    expect(harness.root.querySelector('.row .badge')?.textContent).toContain('可发信')
     expect(harness.query('unusable-notice')).toBeNull()
 
     harness.destroy()
@@ -316,6 +343,31 @@ describe('identity page · editing', () => {
 
     expect(harness.query('edit-form')).toBeNull()
 
+    harness.destroy()
+  })
+
+  it('keeps a different edit open when the first save finishes', async () => {
+    const first = identity()
+    const second = identity({ id: 'id-2', emailAddress: 'second@example.com' })
+    const harness = await mount({ identities: [first, second] })
+    let finishSave!: () => void
+    harness.api.update.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        finishSave = () => resolve({ ok: true, data: { ...first, displayName: 'First edit' } })
+      }),
+    )
+
+    await harness.click('edit-button')
+    await harness.setValue('edit-name', 'First edit')
+    await harness.click('edit-save')
+    harness.queryAll('edit-button')[1]?.click()
+    await flush()
+    await harness.setValue('edit-name', 'Second draft')
+    finishSave()
+    await flush()
+
+    expect(harness.text('edit-address')).toContain(second.emailAddress)
+    expect((harness.query('edit-name') as HTMLInputElement | null)?.value).toBe('Second draft')
     harness.destroy()
   })
 

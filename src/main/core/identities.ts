@@ -70,7 +70,7 @@ function assertEmailFormat(address: string, field: '发件地址' | '回复地�
   if (!emailFormat.safeParse(address).success) {
     throw new AppErrorException(
       'INVALID_EMAIL',
-      `${field}格式不对：${address}。请输入形如 hello@example.com 的地址。`,
+      `${field}格式不对。请输入形如 hello@example.com 的地址。`,
     )
   }
 }
@@ -106,12 +106,6 @@ export function createIdentityService(deps: IdentityServiceDeps): IdentityServic
     },
 
     async create(command) {
-      // Every refusal below is audited, including the three that happen *before* the
-      // insert. The module comment promises "a failed attempt is recorded too", and an
-      // earlier version only wrapped the repository call — so a malformed address, a
-      // missing domain or a duplicate left no row, and the promise was false. The
-      // address is used as the target even when it is unusable: it is what the user
-      // tried to register, and it is not a secret.
       const address = normaliseAddress(command.emailAddress)
       const attempt = (): SenderIdentity => {
         assertEmailFormat(address, '发件地址')
@@ -149,13 +143,10 @@ export function createIdentityService(deps: IdentityServiceDeps): IdentityServic
       try {
         created = attempt()
       } catch (error) {
-        // One catch for both kinds of failure — a refusal decided here and a write the
-        // table rejected — because §7.9 cares that the attempt happened, not where it
-        // stopped. `asWriteFailure` only rewrites errors it does not recognise.
+        // An unvalidated address may contain a pasted credential (§7.9).
         auditAction(audit, logger, {
           action: 'identity.create',
           actor: 'user',
-          target: address,
           result: 'failed',
         })
         throw asWriteFailure(error)
@@ -164,27 +155,21 @@ export function createIdentityService(deps: IdentityServiceDeps): IdentityServic
       auditAction(audit, logger, {
         action: 'identity.create',
         actor: 'user',
-        target: address,
+        target: created.id,
         result: 'ok',
       })
       return created
     },
 
     async update(command) {
-      // §6.4. Refused before anything is read or written, so a payload that also
-      // carried a display name cannot half-apply.
-      //
-      // Audited even though nothing was written: "someone tried to change an address"
-      // is precisely the action a trail exists to keep, and the row names which
-      // identity was targeted. Read before refusing so the target can be identified;
-      // an unknown id has nothing to attribute to and is refused without a row.
+      // §6.4: refuse the whole patch before changing the row.
       if (command.emailAddress !== undefined) {
         const targeted = repository.findById(command.id)
         if (targeted !== null) {
           auditAction(audit, logger, {
             action: 'identity.update',
             actor: 'user',
-            target: targeted.emailAddress,
+            target: targeted.id,
             result: 'failed',
           })
         }
@@ -221,7 +206,7 @@ export function createIdentityService(deps: IdentityServiceDeps): IdentityServic
         auditAction(audit, logger, {
           action: 'identity.update',
           actor: 'user',
-          target: before.emailAddress,
+          target: before.id,
           result: 'failed',
         })
         throw asWriteFailure(error)
@@ -230,7 +215,7 @@ export function createIdentityService(deps: IdentityServiceDeps): IdentityServic
       auditAction(audit, logger, {
         action: 'identity.update',
         actor: 'user',
-        target: updated.emailAddress,
+        target: updated.id,
         result: 'ok',
       })
       return updated
@@ -249,7 +234,7 @@ export function createIdentityService(deps: IdentityServiceDeps): IdentityServic
         auditAction(audit, logger, {
           action: 'identity.setDefault',
           actor: 'user',
-          target: before.emailAddress,
+          target: before.id,
           result: 'failed',
         })
         throw asWriteFailure(error)
@@ -258,7 +243,7 @@ export function createIdentityService(deps: IdentityServiceDeps): IdentityServic
       auditAction(audit, logger, {
         action: 'identity.setDefault',
         actor: 'user',
-        target: before.emailAddress,
+        target: before.id,
         result: 'ok',
       })
       return listed

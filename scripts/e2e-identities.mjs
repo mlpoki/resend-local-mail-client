@@ -16,8 +16,8 @@
  *
  * Unit tests cover the service, the repository, the four channels and the page's
  * decisions. This script covers the part where a correct rule can be attached to the
- * wrong element — and the one thing the unit tests cannot prove: **the page's From
- * control must agree with the real domain state, not with a fixture.**
+ * wrong element: the page's From availability must follow the domain state
+ * in the built app.
  *
  * Three runs, deliberately independent:
  *
@@ -89,10 +89,10 @@ async function waitForShell(cdp) {
 
 /** Skips the onboarding form the way a user can, if it is in the way. */
 async function skipOnboarding(cdp) {
-  const onboarding = await cdp.evaluate(`document.querySelector('#onboarding-title') !== null`)
-  if (onboarding) {
-    await cdp.evaluate(`document.querySelector('.onboarding .secondary').click(); true`)
-  }
+  await waitFor(() => cdp.evaluate(`document.querySelector('#onboarding-title') !== null`), {
+    what: 'onboarding in a fresh profile',
+  })
+  await cdp.evaluate(`document.querySelector('.onboarding .secondary').click(); true`)
   await waitFor(async () => await cdp.evaluate(`document.querySelector('#inbox-title') !== null`), {
     what: 'the inbox after skipping setup',
   })
@@ -305,10 +305,8 @@ try {
           const node = await handle.cdp.evaluate(`(() => {
             const row = document.querySelector('.identities .row[data-address=${JSON.stringify(probe)}]');
             if (!row) return null;
-            const select = row.querySelector('select');
             return {
               usable: row.getAttribute('data-usable'),
-              selectDisabled: select === null ? null : select.disabled,
               badge: row.querySelector('.badge')?.textContent?.trim() ?? '',
             };
           })()`)
@@ -317,26 +315,36 @@ try {
         { what: 'the rendered identity row', timeoutMs: 20000 },
       )
       record(
-        '页面上的 From 控件与实际可用性一致',
-        rendered.usable === 'true' && rendered.selectDisabled === false,
+        '页面标记身份可用作发件人',
+        rendered.usable === 'true' && rendered.badge === '可发信',
         JSON.stringify(rendered),
       )
 
-      // ---- edit the display name, and read the list back -----------------
+      // ---- edit the display name and reply-to on the rendered page -------
       await click(handle.cdp, 'edit-button')
       await typeInto(handle.cdp, 'edit-name', 'E2E Renamed')
+      await typeInto(handle.cdp, 'edit-reply-to', 'reply@example.com')
       await click(handle.cdp, 'edit-save')
 
+      const updatedRow = await waitFor(
+        () => handle.cdp.evaluate(`(() => {
+          const row = document.querySelector('.identities .row[data-address=${JSON.stringify(probe)}]');
+          const name = row?.querySelector('.display-name')?.textContent ?? '';
+          const reply = row?.querySelector('.meta')?.textContent ?? '';
+          return name.includes('E2E Renamed') && reply.includes('reply@example.com');
+        })()`),
+        { what: 'the updated display name and reply-to on the identity row' },
+      )
+      record('编辑显示名和回复地址后列表即时更新', updatedRow === true, '')
       const renamed = await waitFor(
         async () => {
           const response = await listIdentities(handle.cdp)
           if (response.ok !== true) return null
           const match = response.data.find((row) => row.emailAddress === probe)
-          return match?.displayName === 'E2E Renamed' ? match : null
+          return match?.displayName === 'E2E Renamed' && match.replyTo === 'reply@example.com' ? match : null
         },
         { what: 'the renamed identity', timeoutMs: 20000 },
       )
-      record('编辑显示名后列表即时更新', renamed.displayName === 'E2E Renamed', renamed.displayName ?? '')
       record('编辑不改地址', renamed.emailAddress === probe, renamed.emailAddress)
 
       // The address must not be editable on the page: no input carries it.
@@ -451,7 +459,7 @@ try {
     }
   }
 
-  await stopGracefully(handle)
+  if (handle) await stopGracefully(handle)
   handle = null
 
   // ---- run 3: the greyed path, with no credential at all --------------------
@@ -461,45 +469,36 @@ try {
   // assertions inside the real-account branch — so the checkbox silently went
   // unexercised exactly where it was cheapest to check.
   //
-  // The domain is seeded directly into the profile because the only way to get a
-  // genuinely unsendable domain is to make Resend fail verification, which needs DNS
-  // changes this script cannot make. The rows are the shape `domains.repo` and
-  // `identities.repo` write, so the relaunched app reads them through its normal
-  // queries; nothing in the app is stubbed, and no key is involved either way.
+  // Seed the domain so this path needs no Resend or DNS changes. The app itself
+  // creates the identity, lists it and updates its availability on refresh.
   const pendingDomainId = `e2e-pending-${Date.now()}`
   const pendingName = 'e2e-pending.invalid'
   const pendingAddress = `whoami@${pendingName}`
   profileDir = createProfile()
 
-  // One launch to create the database and its schema, so the seed has a table to
-  // write into. `openDatabase` is what a launch does first, so this is not a second
-  // schema definition.
   handle = await launch(profileDir)
   await waitForShell(handle.cdp)
-  await stopGracefully(handle)
-  handle = null
 
   seedPendingDomain(join(profileDir, 'database', 'mail.db'), {
     id: pendingDomainId,
     name: pendingName,
-    address: pendingAddress,
   })
 
-  handle = await launch(profileDir)
-  await waitForShell(handle.cdp)
   await skipOnboarding(handle.cdp)
   await openIdentities(handle.cdp)
+  await typeInto(handle.cdp, 'identity-address', pendingAddress)
+  await click(handle.cdp, 'identity-create')
 
   const pendingRow = await waitFor(
     async () =>
       await handle.cdp.evaluate(`(() => {
         const row = document.querySelector('.identities .row[data-address=${JSON.stringify(pendingAddress)}]');
         if (!row) return null;
-        const select = row.querySelector('select');
         const notice = row.querySelector('[data-testid="unusable-notice"]');
+        const address = row.querySelector('.row-title .name');
         return {
           usable: row.getAttribute('data-usable'),
-          disabled: select === null ? null : select.disabled,
+          color: address ? getComputedStyle(address).color : null,
           notice: notice?.textContent?.trim() ?? '',
           badge: row.querySelector('.badge')?.textContent?.trim() ?? '',
         };
@@ -508,17 +507,10 @@ try {
   )
 
   record(
-    '未验证域名的身份被列出（不隐藏）— 无 Key',
+    '未验证域名的身份可新增并在列表显示 — 无 Key',
     pendingRow.usable === 'false',
     JSON.stringify({ usable: pendingRow.usable, badge: pendingRow.badge }),
   )
-  record(
-    '未验证域名的身份不可选为 From — 无 Key',
-    pendingRow.disabled === true,
-    JSON.stringify({ disabled: pendingRow.disabled, badge: pendingRow.badge }),
-  )
-  // The control must also explain itself: a disabled select with no reason is the
-  // exact defect the view-rule tests pin, and this is where it shows on screen.
   record(
     '标灰的理由写明是域名未验证 — 无 Key',
     pendingRow.badge === '域名未验证' && pendingRow.notice.includes('验证'),
@@ -543,18 +535,22 @@ try {
       await handle.cdp.evaluate(`(() => {
         const row = document.querySelector('.identities .row[data-address=${JSON.stringify(pendingAddress)}]');
         if (!row) return null;
-        const select = row.querySelector('select');
+        const address = row.querySelector('.row-title .name');
         return row.getAttribute('data-usable') === 'true'
-          ? { usable: 'true', disabled: select === null ? null : select.disabled }
+          ? {
+              badge: row.querySelector('.badge')?.textContent?.trim() ?? '',
+              color: address ? getComputedStyle(address).color : null,
+            }
           : null;
       })()`),
     { what: 'the row after the domain verified', timeoutMs: 20000 },
   )
   record(
     '域名验证后同一身份自动变为可用（能力是派生的，不是存的）',
-    nowUsable.usable === 'true' && nowUsable.disabled === false,
+    nowUsable.badge === '可发信',
     JSON.stringify(nowUsable),
   )
+  record('未验证域名的发件地址正文呈灰色', pendingRow.color !== null && pendingRow.color !== nowUsable.color, '')
 } finally {
   if (handle) await stopGracefully(handle).catch(() => {})
   for (const profile of profiles) {
@@ -638,7 +634,7 @@ function deleteDomainAndCheckCascade(databasePath, domainId, address) {
 }
 
 /**
- * Seeds a domain that can send nothing, plus one identity under it.
+ * Seeds a domain whose DNS verification is pending.
  *
  * Written straight into the profile between two launches, because the only way to
  * get a genuinely unsendable domain is to make Resend fail verification — which
@@ -660,13 +656,6 @@ function seedPendingDomain(databasePath, values) {
          VALUES (?, ?, ?, 'sending', 0, 0, 'pending_dns', NULL, NULL, ?, ?)`,
       )
       .run(values.id, `rd-${values.id}`, values.name, stamp, stamp)
-    database
-      .prepare(
-        `INSERT INTO sender_identities
-           (id, domain_id, email_address, display_name, reply_to, is_default, created_at)
-         VALUES (?, ?, ?, NULL, NULL, 0, ?)`,
-      )
-      .run(`e2e-si-${values.id}`, values.id, values.address, stamp)
   } finally {
     database.close()
   }

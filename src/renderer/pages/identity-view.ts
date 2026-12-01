@@ -1,5 +1,6 @@
 import type { SenderIdentity } from '../../shared/schemas/identity-types'
 import type { Domain } from '../../shared/schemas/domain-types'
+import { describeStatus } from './domain-view'
 
 /**
  * The decisions the identity page makes, kept out of the component.
@@ -9,11 +10,7 @@ import type { Domain } from '../../shared/schemas/domain-types'
  * a rendering of these answers. C-02's five acceptance points all land in this
  * module or the store, which is why the page can stay thin.
  *
- * The rule running through it — the one C-02 states in two different words — is
- * that **an identity against a domain that cannot send is still listed, still
- * editable, and cannot be chosen as From.** Neither "hide it" nor "just warn" is
- * acceptable: it is a saved thing the user made, and it is unusable until the
- * domain verifies.
+ * An identity stays listed and editable while its domain is unavailable for sending.
  */
 
 /**
@@ -24,19 +21,8 @@ import type { Domain } from '../../shared/schemas/domain-types'
  * "不可用" would tell two users with two different problems the same unhelpful
  * sentence.
  *
- * **The first condition is the important one.** `usableForFrom` is the authority — it
- * came from the joined domain row in the main process — so a row that arrives with
- * `usableForFrom: false` is unusable *whatever* its other fields say. An earlier
- * version keyed off `domainStatus === 'verified' && canSend` and returned `null` for a
- * row that was false-but-looked-fine, which produced a **disabled From control with no
- * explanation**: the worst possible combination, because the only feedback was a
- * control that silently refused.
- *
- * There used to be a third reason, `domain-missing`, for an identity whose domain row
- * had vanished. It is gone: `SELECT_IDENTITY` INNER JOINs `domains`, so such a row is
- * not returned at all — the branch was unreachable, and a case that cannot happen is
- * not a case. A row whose domain disappears is handled where it actually is: the row
- * stops existing, and the page's next read shows one fewer identity.
+ * Use the availability derived in the main process. The domain status explains
+ * whether the user needs to complete verification or enable Sending.
  */
 export type UnusableReason = 'domain-unverified' | 'domain-cannot-send'
 
@@ -48,43 +34,22 @@ export function unusableReason(identity: SenderIdentity): UnusableReason | null 
   return 'domain-cannot-send'
 }
 
-/**
- * Whether a row may be picked in a From control.
- *
- * One function for the whole app, so the identity page, the compose picker (C-06)
- * and `reply.prepare`'s ladder (C-05) cannot disagree about what "可用" means. It
- * reads `usableForFrom` rather than re-deriving the rule: the main process derived
- * it from the joined domain row, and a second derivation here is how the two would
- * drift.
- */
-export function isSelectableAsFrom(identity: SenderIdentity): boolean {
-  return identity.usableForFrom
-}
-
 /** The short badge next to an address. */
-export function identityBadge(identity: SenderIdentity): { text: string; tone: 'ok' | 'waiting' | 'muted' } {
-  if (identity.isDefault) return { text: '默认', tone: 'ok' }
-  if (identity.usableForFrom) return { text: '可发信', tone: 'muted' }
+export function identityBadge(identity: SenderIdentity): { text: string; tone: 'ok' | 'waiting' } {
+  if (identity.usableForFrom) return { text: '可发信', tone: 'ok' }
   if (unusableReason(identity) === 'domain-unverified') return { text: '域名未验证', tone: 'waiting' }
   return { text: '域名不可发信', tone: 'waiting' }
 }
 
-/**
- * Why the From control refuses this row, in one sentence that names the next step.
- *
- * Used as the row's `title` and as the inline note, so a disabled control is never a
- * dead end with no explanation. It is total: every row for which
- * {@link isSelectableAsFrom} is false has a non-null hint, which is the invariant an
- * earlier version broke (see {@link unusableReason}).
- */
+/** Explains why the row is unavailable as From. */
 export function unusableHint(identity: SenderIdentity): string | null {
   switch (unusableReason(identity)) {
     case null:
       return null
     case 'domain-unverified':
       return (
-        `${identity.domainName} 还没验证通过（当前：${describeDomainStatus(identity.domainStatus)}），` +
-        '所以这个地址暂时不能作为发件人。等域名验证完成后它会自动可用。'
+        `${identity.domainName} 还没验证通过（当前：${describeStatus(identity.domainStatus)}）。` +
+        '域名验证通过并开启发信后，这个地址就能用作发件人。'
       )
     case 'domain-cannot-send':
       return (
@@ -92,20 +57,6 @@ export function unusableHint(identity: SenderIdentity): string | null {
         '这个地址才能作为发件人。'
       )
   }
-}
-
-/** Labels for the domain statuses, matching the domain page's wording. */
-const DOMAIN_STATUS_LABELS: Record<string, string> = {
-  not_configured: '等待添加 DNS',
-  pending_dns: '等待 DNS 生效',
-  verifying: '验证中',
-  verified: '已验证',
-  failed: '验证失败',
-  unknown: '状态未知',
-}
-
-export function describeDomainStatus(status: string): string {
-  return DOMAIN_STATUS_LABELS[status] ?? '状态未知'
 }
 
 /**
@@ -119,12 +70,18 @@ export function emptyStateText(domains: readonly Domain[]): { title: string; not
   if (domains.length === 0) {
     return {
       title: '还没有发件身份',
-      note: '发件身份要依附于一个域名。先到域名页添加并验证域名，再回来登记要用来发信的地址。',
+      note: '发件身份需要一个已添加的域名。先到域名页添加域名，再回来登记地址。',
+    }
+  }
+  if (!domains.some((domain) => domain.canSend && domain.status === 'verified')) {
+    return {
+      title: '还没有发件身份',
+      note: '可以先登记地址。等所属域名验证通过且开启发信后，就能用它发信。',
     }
   }
   return {
     title: '还没有发件身份',
-    note: '上面的域名已经可以用了，登记一个地址（例如 hello@你的域名）就能从这里发信。',
+    note: '在可发信的域名下登记一个地址，例如 hello@你的域名。',
   }
 }
 
@@ -161,11 +118,11 @@ export function addressWarning(address: string, domains: readonly Domain[]): str
     const named = at > 0 ? address.slice(at + 1).trim().toLowerCase() : ''
     return named.length === 0
       ? '地址里要有 @ 和域名，例如 hello@example.com。'
-      : `本地还没有 ${named} 这个域名。先到域名页添加并验证，再来登记。`
+      : `本地还没有 ${named} 这个域名。先到域名页添加，再来登记。`
   }
   if (!domain.canSend || domain.status !== 'verified') {
     return (
-      `${domain.name} 目前不能发信（${describeDomainStatus(domain.status)}${domain.canSend ? '' : '，未开启 Sending'}）。` +
+      `${domain.name} 目前不能发信（${describeStatus(domain.status)}${domain.canSend ? '' : '，未开启 Sending'}）。` +
       '这个身份可以保存，但在域名可用之前不会被选作发件人。'
     )
   }

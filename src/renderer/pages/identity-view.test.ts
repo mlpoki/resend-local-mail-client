@@ -3,12 +3,10 @@ import type { Domain } from '../../shared/schemas/domain-types'
 import type { SenderIdentity } from '../../shared/schemas/identity-types'
 import {
   addressWarning,
-  describeDomainStatus,
   domainOfAddress,
   editDirty,
   emptyStateText,
   identityBadge,
-  isSelectableAsFrom,
   replyToLabel,
   senderLabel,
   unusableHint,
@@ -66,13 +64,12 @@ describe('selectability', () => {
   it('offers a verified, sendable identity', () => {
     const row = identity()
     expect(unusableReason(row)).toBeNull()
-    expect(isSelectableAsFrom(row)).toBe(true)
+    expect(unusableHint(row)).toBeNull()
   })
 
   it('refuses a pending domain and says it is waiting for DNS', () => {
     const row = identity({ domainStatus: 'pending_dns', usableForFrom: false })
     expect(unusableReason(row)).toBe('domain-unverified')
-    expect(isSelectableAsFrom(row)).toBe(false)
     expect(unusableHint(row)).toContain('等待 DNS 生效')
   })
 
@@ -94,17 +91,12 @@ describe('selectability', () => {
     // usable while its flags look unusable is a contradiction the page must not
     // "fix" on its own — the disagreement belongs to a test, not the UI.
     const contradictory = identity({ canSend: false, domainStatus: 'pending_dns', usableForFrom: true })
-    expect(isSelectableAsFrom(contradictory)).toBe(true)
+    expect(unusableHint(contradictory)).toBeNull()
   })
 
-  it('always explains a refused control, even for a contradictory row', () => {
-    // The invariant: `!isSelectableAsFrom(row)` ⇒ `unusableHint(row) !== null`.
-    // An earlier version returned null for this exact row (unusable by the flag, but
-    // verified-and-sendable by the other fields), which rendered a disabled From
-    // control with no reason — the only feedback being a control that refuses.
+  it('always explains an unavailable identity, even for a contradictory row', () => {
     const contradictory = identity({ canSend: true, domainStatus: 'verified', usableForFrom: false })
 
-    expect(isSelectableAsFrom(contradictory)).toBe(false)
     expect(unusableReason(contradictory)).not.toBeNull()
     expect(unusableHint(contradictory)).not.toBeNull()
     // And the badge must describe the refusal rather than falling through.
@@ -119,15 +111,17 @@ describe('selectability', () => {
       identity({ canSend: false, domainStatus: 'pending_dns', usableForFrom: false }),
     ]
     for (const row of rows) {
-      expect(isSelectableAsFrom(row)).toBe(false)
       expect(unusableHint(row)).toBeTruthy()
     }
   })
 })
 
 describe('badges', () => {
-  it('marks the default first, ahead of its usability', () => {
-    expect(identityBadge(identity({ isDefault: true }))).toEqual({ text: '默认', tone: 'ok' })
+  it('shows an unavailable default as pending', () => {
+    expect(identityBadge(identity({ isDefault: true, domainStatus: 'pending_dns', usableForFrom: false }))).toEqual({
+      text: '域名未验证',
+      tone: 'waiting',
+    })
   })
 
   it('marks a usable non-default row plainly', () => {
@@ -143,14 +137,6 @@ describe('badges', () => {
     )
   })
 
-  it('translates every domain status it can receive', () => {
-    for (const status of ['not_configured', 'pending_dns', 'verifying', 'verified', 'failed', 'unknown'] as const) {
-      expect(describeDomainStatus(status)).not.toContain('undefined')
-      expect(describeDomainStatus(status).length).toBeGreaterThan(0)
-    }
-    // An unrecognised value falls back rather than printing the raw column.
-    expect(describeDomainStatus('something_new')).toBe('状态未知')
-  })
 })
 
 describe('empty state', () => {

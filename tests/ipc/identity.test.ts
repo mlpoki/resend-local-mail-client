@@ -144,7 +144,8 @@ describe('identity channels · invalid arguments', () => {
     expect(result.ok).toBe(false)
     if (!result.ok) {
       expect(result.error.code).toBe('INVALID_EMAIL')
-      expect(result.error.message).toContain(emailAddress)
+      expect(result.error.message).toContain('发件地址')
+      expect(result.error.message).not.toContain(emailAddress)
     }
   })
 
