@@ -82,6 +82,8 @@ export function createApi(invoke: InvokeIpc) {
     settings: {
       get: () => invoke('settings.get'),
       set: (input: SettingsSetInput) => invoke('settings.set', input),
+      pickSound: () => invoke('settings.pickSound'),
+      soundData: () => invoke('settings.soundData'),
     },
   }
 }

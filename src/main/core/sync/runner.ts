@@ -110,6 +110,13 @@ export interface SyncRunOptions {
  */
 export type SyncRunState = 'ok' | 'failed' | 'busy'
 
+export interface SyncedMailSummary {
+  /** Local database row id (`received_emails.id`) so clicking opens MailDetail directly. */
+  id: string
+  from: string
+  subject: string
+}
+
 export interface SyncRunOutcome {
   /** Rows created by this round. */
   inserted: number
@@ -127,6 +134,8 @@ export interface SyncRunOutcome {
    * or refused round.
    */
   lastSeenId?: string | null
+  /** Newly inserted mails from this round (sender + subject only, never body). */
+  newMails?: SyncedMailSummary[]
 }
 
 export interface SyncRunner {
@@ -275,6 +284,7 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
       let scanned = 0
       let inserted = 0
       let failed = 0
+      const newMails: SyncedMailSummary[] = []
       let after: string | null = null
       /** The first id of the first page — the newest — for the cursor hint. */
       let newestSeenId: string | null = null
@@ -305,7 +315,14 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
             try {
               const detail = await fetchDetail(item.resendEmailId)
               const saved = repository.saveInbound(detail)
-              if (saved.inserted) inserted += 1
+              if (saved.inserted) {
+                inserted += 1
+                newMails.push({
+                  id: saved.id,
+                  from: detail.from,
+                  subject: detail.subject.trim() || '(无主题)',
+                })
+              }
               // B-05 runs after the archive write (§6.2 rule 3). It never throws, so a
               // broken image cannot turn this mail into a failed row.
               await resolveInlineImages(detail)
@@ -352,13 +369,21 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
           state: 'ok',
           error: null,
           lastSeenId: oldestNewIdThisRound ?? newestSeenId,
+          ...(newMails.length > 0 ? { newMails } : {}),
         }
       } catch (error) {
         const summary = toErrorSummary(error)
         logger?.warn({ operation: 'sync.run.failed', message: summary.message })
         // Per-mail failures are already recorded on their rows; what a caller can
         // act on is the round-level cause, so that is what is returned.
-        return { inserted, scanned, failed, state: 'failed', error: summary }
+        return {
+          inserted,
+          scanned,
+          failed,
+          state: 'failed',
+          error: summary,
+          ...(newMails.length > 0 ? { newMails } : {}),
+        }
       }
     },
   }

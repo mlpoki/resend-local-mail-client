@@ -9,10 +9,15 @@ import MailDetail from './pages/MailDetail.vue'
 import Onboarding from './pages/Onboarding.vue'
 import Outbound from './pages/Outbound.vue'
 import Compose from './pages/Compose.vue'
+import Settings from './pages/Settings.vue'
+import { RENDERER_EVENT_NAMES } from '../shared/settings'
+import type { AppNavigatePayload, AppPlaySoundPayload } from '../shared/schemas/settings'
 import type { OutboundEmail } from '../shared/schemas/outbound-types'
 import { useCredentials } from './stores/credentials'
 import { useDomains } from './stores/domains'
+import { useMail } from './stores/mail'
 import { useOutbound } from './stores/outbound'
+import { useSettings } from './stores/settings'
 import { useSync } from './stores/sync'
 
 /**
@@ -32,12 +37,14 @@ import { useSync } from './stores/sync'
  */
 const credentials = useCredentials()
 const domains = useDomains()
+const mail = useMail()
 const outbound = useOutbound()
+const settings = useSettings()
 const sync = useSync()
 
 /** Set when the user declines setup: they are in the shell, without a key. */
 const skippedSetup = ref(false)
-const view = ref<'inbox' | 'outbound' | 'domains' | 'identities'>('inbox')
+const view = ref<'inbox' | 'outbound' | 'domains' | 'identities' | 'settings'>('inbox')
 
 type ComposeSession =
   | { key: number; mode: 'new' }
@@ -73,15 +80,44 @@ function onBlur(): void {
   windowFocused.value = false
 }
 
+function onAppNavigate(event: Event): void {
+  const detail = (event as CustomEvent<AppNavigatePayload | undefined>).detail
+  if (!detail || detail.view !== 'inbox') return
+  composeSession.value = null
+  view.value = 'inbox'
+  openMailId.value =
+    typeof detail.mailId === 'string' && detail.mailId.length > 0 ? detail.mailId : null
+  mail.setFolder('inbox')
+  mail.setAddress(null)
+  mail.setQuery('')
+  void mail.refresh()
+}
+
+function onAppPlaySound(event: Event): void {
+  const detail = (event as CustomEvent<AppPlaySoundPayload | undefined>).detail
+  if (!detail) return
+  if (typeof detail.fallbackReason === 'string' && detail.fallbackReason.length > 0) {
+    settings.handleSoundFallback(detail.fallbackReason)
+    return
+  }
+  if (detail.mode === 'custom') {
+    void settings.playCustomNotificationSound()
+  }
+}
+
 onMounted(() => {
   window.addEventListener('focus', onFocus)
   window.addEventListener('blur', onBlur)
+  window.addEventListener(RENDERER_EVENT_NAMES.navigate, onAppNavigate)
+  window.addEventListener(RENDERER_EVENT_NAMES.playSound, onAppPlaySound)
   windowFocused.value = document.hasFocus()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('focus', onFocus)
   window.removeEventListener('blur', onBlur)
+  window.removeEventListener(RENDERER_EVENT_NAMES.navigate, onAppNavigate)
+  window.removeEventListener(RENDERER_EVENT_NAMES.playSound, onAppPlaySound)
 })
 
 const showOnboarding = computed(
@@ -155,6 +191,11 @@ function openIdentities(): void {
 function openOutbound(): void {
   composeSession.value = null
   view.value = 'outbound'
+}
+
+function openSettings(): void {
+  composeSession.value = null
+  view.value = 'settings'
 }
 
 function openNewCompose(): void {
@@ -253,6 +294,15 @@ function closeMail(): void {
           >
             发件身份
           </button>
+          <button
+            type="button"
+            class="tab"
+            :data-active="view === 'settings' && composeSession === null"
+            data-testid="tab-settings"
+            @click="openSettings"
+          >
+            设置
+          </button>
         </nav>
         <span class="status" :data-configured="credentials.configured.value">
           {{ credentials.configured.value ? '凭据已配置' : '凭据未配置' }}
@@ -270,6 +320,26 @@ function closeMail(): void {
 
     <!-- Runtime invalidation: the Key was accepted once but is no longer usable. -->
     <CredentialBanner />
+
+    <!-- Global custom-sound fallback notice when the user is not on the Settings tab. -->
+    <div
+      v-if="settings.soundFallbackNotice.value !== null && view !== 'settings'"
+      class="sound-fallback-banner"
+      role="status"
+      data-testid="global-sound-fallback-notice"
+    >
+      <span>{{ settings.soundFallbackNotice.value }}</span>
+      <div class="sound-fallback-actions">
+        <button type="button" class="link-btn" @click="openSettings">前往设置</button>
+        <button
+          type="button"
+          class="link-btn"
+          @click="settings.dismissSoundFallbackNotice()"
+        >
+          关闭
+        </button>
+      </div>
+    </div>
 
     <!-- Sync state: four distinguishable outcomes plus the offline / 429 lines. -->
     <SyncStatus
@@ -318,6 +388,8 @@ function closeMail(): void {
       @configure-credentials="openCredentialSetup"
       @open-domains="openDomains"
     />
+
+    <Settings v-else-if="view === 'settings'" @configure-credentials="openCredentialSetup" />
 
     <Domains v-else @configure-credentials="openCredentialSetup" />
   </main>
@@ -414,6 +486,34 @@ h1 {
   color: #ffffff;
   font-size: 12px;
   font-weight: 600;
+  cursor: pointer;
+}
+
+.sound-fallback-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 1px solid #efd59a;
+  border-radius: 8px;
+  background: #fff9eb;
+  color: #7c5800;
+  font-size: 13px;
+}
+
+.sound-fallback-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.link-btn {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: #3c6bd4;
+  font-size: 12px;
   cursor: pointer;
 }
 </style>

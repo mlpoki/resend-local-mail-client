@@ -1,0 +1,203 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, h, nextTick } from 'vue'
+import { DEFAULT_SETTINGS } from '../../shared/settings'
+import type { AppSettings, PickSoundResult, SoundDataResult } from '../../shared/schemas/settings'
+
+type Api = NonNullable<Window['api']>
+
+async function flush(): Promise<void> {
+  for (let round = 0; round < 6; round += 1) {
+    await Promise.resolve()
+    await nextTick()
+  }
+}
+
+async function mountSettings(options: {
+  initial?: Partial<AppSettings>
+  pickResult?: PickSoundResult | null
+  soundDataResult?: SoundDataResult | null
+} = {}) {
+  vi.resetModules()
+
+  let current: AppSettings = { ...DEFAULT_SETTINGS, ...options.initial }
+  const get = vi.fn(async () => ({ ok: true as const, data: { ...current } }))
+  const set = vi.fn(async ({ patch }: { patch: Partial<AppSettings> }) => {
+    current = {
+      ...current,
+      ...patch,
+      ...(patch.pollVisibleSeconds !== undefined
+        ? { pollVisibleSeconds: Math.max(10, Math.min(600, Math.trunc(patch.pollVisibleSeconds))) }
+        : {}),
+      ...(patch.pollBackgroundSeconds !== undefined
+        ? {
+            pollBackgroundSeconds: Math.max(
+              0,
+              Math.min(1800, Math.trunc(patch.pollBackgroundSeconds)),
+            ),
+          }
+        : {}),
+    }
+    return { ok: true as const, data: { ...current } }
+  })
+  const pickSound = vi.fn(async () => ({
+    ok: true as const,
+    data: options.pickResult === undefined ? { filename: 'tone.mp3' } : options.pickResult,
+  }))
+  const soundData = vi.fn(async () => ({
+    ok: true as const,
+    data:
+      options.soundDataResult === undefined
+        ? { mime: 'audio/mpeg', dataUri: 'data:audio/mpeg;base64,SUQz' }
+        : options.soundDataResult,
+  }))
+
+  const api = { settings: { get, set, pickSound, soundData } } as unknown as Api
+  Object.assign(window, { api })
+
+  const playSpy = vi.fn(async () => {})
+  vi.stubGlobal(
+    'Audio',
+    class {
+      play = playSpy
+    },
+  )
+
+  const { default: Settings } = await import('./Settings.vue')
+  const onConfigureCredentials = vi.fn()
+  const root = document.createElement('div')
+  document.body.appendChild(root)
+  const app = createApp({
+    render: () => h(Settings, { onConfigureCredentials }),
+  })
+  app.mount(root)
+  await flush()
+
+  const query = <T extends HTMLElement = HTMLElement>(testid: string): T => {
+    const el = root.querySelector(`[data-testid="${testid}"]`)
+    if (el === null) throw new Error(`Missing element [data-testid="${testid}"]`)
+    return el as T
+  }
+
+  return {
+    root,
+    api: { get, set, pickSound, soundData },
+    playSpy,
+    onConfigureCredentials,
+    query,
+    queryMaybe: (testid: string) => root.querySelector(`[data-testid="${testid}"]`),
+    destroy() {
+      app.unmount()
+      root.remove()
+    },
+  }
+}
+
+let active: Awaited<ReturnType<typeof mountSettings>> | null = null
+
+beforeEach(() => {
+  vi.restoreAllMocks()
+})
+
+afterEach(() => {
+  active?.destroy()
+  active = null
+  delete (window as { api?: unknown }).api
+  vi.unstubAllGlobals()
+})
+
+describe('Settings page', () => {
+  it('saves polling intervals and reflects clamped values returned by main process', async () => {
+    active = await mountSettings()
+
+    const visibleInput = active.query<HTMLInputElement>('input-poll-visible')
+    const bgInput = active.query<HTMLInputElement>('input-poll-background')
+    expect(bgInput.value).toBe('60')
+
+    visibleInput.value = '1'
+    visibleInput.dispatchEvent(new Event('input'))
+    bgInput.value = '9999'
+    bgInput.dispatchEvent(new Event('input'))
+    await flush()
+
+    active.query('btn-save-polling').click()
+    await flush()
+
+    expect(active.api.set).toHaveBeenCalledWith({
+      patch: { pollVisibleSeconds: 1, pollBackgroundSeconds: 9999 },
+    })
+    expect(visibleInput.value).toBe('10')
+    expect(bgInput.value).toBe('1800')
+  })
+
+  it('toggles tray, startup and notification switches', async () => {
+    active = await mountSettings()
+
+    const closeToTray = active.query<HTMLInputElement>('toggle-close-to-tray')
+    closeToTray.checked = true
+    closeToTray.dispatchEvent(new Event('change'))
+    await flush()
+    expect(active.api.set).toHaveBeenLastCalledWith({ patch: { closeToTray: true } })
+
+    const startup = active.query<HTMLInputElement>('toggle-launch-on-startup')
+    startup.checked = true
+    startup.dispatchEvent(new Event('change'))
+    await flush()
+    expect(active.api.set).toHaveBeenLastCalledWith({ patch: { launchOnStartup: true } })
+
+    const notify = active.query<HTMLInputElement>('toggle-notify-on-new-mail')
+    notify.checked = false
+    notify.dispatchEvent(new Event('change'))
+    await flush()
+    expect(active.api.set).toHaveBeenLastCalledWith({ patch: { notifyOnNewMail: false } })
+  })
+
+  it('picks custom sound, displays filename, previews it, and falls back when file vanishes', async () => {
+    active = await mountSettings()
+
+    active.query('btn-pick-sound').click()
+    await flush()
+
+    expect(active.query('custom-sound-filename').textContent).toContain('tone.mp3')
+    expect(active.query<HTMLSelectElement>('select-notify-sound').value).toBe('custom')
+
+    active.query('btn-preview-sound').click()
+    await flush()
+    expect(active.playSpy).toHaveBeenCalledTimes(1)
+
+    // Simulate file removed on disk when previewed again.
+    active.api.soundData.mockResolvedValueOnce({ ok: true as const, data: null })
+    active.query('btn-preview-sound').click()
+    await flush()
+
+    expect(active.query<HTMLSelectElement>('select-notify-sound').value).toBe('system')
+    expect(active.queryMaybe('sound-fallback-notice')?.textContent).toContain('回落为系统音效')
+  })
+
+  it('renders known limitations and emits configure-credentials when clicked', async () => {
+    active = await mountSettings()
+
+    const limitations = active.query('settings-known-limitations').textContent ?? ''
+    expect(limitations).toContain('专注助手')
+    expect(limitations).toContain('完全退出')
+    expect(limitations).toContain('Electron')
+
+    active.query('btn-reconfigure-credentials').click()
+    await flush()
+    expect(active.onConfigureCredentials).toHaveBeenCalledTimes(1)
+  })
+
+  it('reverts select back to system when switching to custom without a file and cancelling picker', async () => {
+    active = await mountSettings({ pickResult: null, soundDataResult: null })
+
+    const select = active.query<HTMLSelectElement>('select-notify-sound')
+    expect(select.value).toBe('system')
+
+    select.value = 'custom'
+    select.dispatchEvent(new Event('change'))
+    await flush()
+
+    expect(active.api.pickSound).toHaveBeenCalledTimes(1)
+    expect(select.value).toBe('system')
+  })
+})

@@ -70,6 +70,8 @@ const SECTION_5_CHANNELS = [
   'identity.update',
   'settings.get',
   'settings.set',
+  'settings.pickSound',
+  'settings.soundData',
 ] as const
 
 describe('preload whitelist', () => {
@@ -84,7 +86,7 @@ describe('preload whitelist', () => {
     // Two independent spellings of one list: this is what makes the transcription above load-bearing
     // rather than a second copy nobody reads.
     expect([...IPC_CHANNELS].sort()).toEqual([...SECTION_5_CHANNELS].sort())
-    expect(IPC_CHANNELS).toHaveLength(31)
+    expect(IPC_CHANNELS).toHaveLength(33)
   })
 
   it('has a Zod input schema for every whitelisted channel', () => {

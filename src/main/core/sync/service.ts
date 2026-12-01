@@ -10,6 +10,7 @@ import {
   type SyncLogger,
   type SyncRunOutcome,
   type SyncRunner,
+  type SyncedMailSummary,
 } from './runner'
 import type { InlineImageFetch } from './inline-images'
 import { createSyncScheduler, type SchedulerClock } from './scheduler'
@@ -72,6 +73,8 @@ export interface SyncServiceOptions {
    * from here would make two owners for its behaviour.
    */
   inlineImages?: InlineImageFetch | undefined
+  /** Called after a successful round inserts one or more new mails. */
+  onNewMails?: ((mails: SyncedMailSummary[]) => void | Promise<unknown>) | undefined
   logger?: SyncLogger | undefined
 }
 
@@ -172,6 +175,28 @@ export function createSyncService(options: SyncServiceOptions): SyncService {
       // `busy` outcome is not a round at all and must not overwrite the row.
       if (outcome.state === 'ok') {
         syncState.recordSuccess({ lastSeenId: outcome.lastSeenId ?? null })
+        if (
+          outcome.newMails !== undefined &&
+          outcome.newMails.length > 0 &&
+          options.onNewMails !== undefined
+        ) {
+          try {
+            const maybePromise = options.onNewMails(outcome.newMails)
+            if (maybePromise !== undefined) {
+              void maybePromise.catch((error: unknown) => {
+                logger?.warn({
+                  operation: 'sync.notify.failed',
+                  message: error instanceof Error ? error.message : String(error),
+                })
+              })
+            }
+          } catch (error) {
+            logger?.warn({
+              operation: 'sync.notify.failed',
+              message: error instanceof Error ? error.message : String(error),
+            })
+          }
+        }
       } else if (outcome.state === 'failed') {
         lastFailureCode = outcome.error?.code ?? 'UNKNOWN_ERROR'
         syncState.recordFailure({ message: outcome.error?.message ?? '同步失败' })

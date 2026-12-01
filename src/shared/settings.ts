@@ -1,7 +1,7 @@
 import type { AppSettings } from './schemas/settings'
 
 /**
- * The five settings from `docs/v1-scope.md` §5, with the defaults and ranges
+ * The settings from `docs/v1-scope.md` §5, with the defaults and ranges
  * that live *outside* any one process.
  *
  * Shared rather than kept in `main/` because the renderer needs the same numbers:
@@ -10,40 +10,53 @@ import type { AppSettings } from './schemas/settings'
  *
  * `pollBackgroundSeconds = 0` is a *value*, not an absence: it means "do not poll
  * while unfocused" (`docs/v1-scope.md` §5). Anything that reads this table has to
- * keep 0 distinct from "unset" — the default is 300.
+ * keep 0 distinct from "unset" — the default is 60 (ADR-0005 2026-12-01 revision).
  */
 export interface SettingsRange {
   readonly min: number
   readonly max: number
 }
 
-/** Inclusive bounds, per field. Booleans have no range and are absent here. */
+/** Inclusive bounds, per field. Booleans and enums have no range and are absent here. */
 export const SETTINGS_RANGES = {
   pollVisibleSeconds: { min: 10, max: 600 },
   pollBackgroundSeconds: { min: 0, max: 1_800 },
 } as const satisfies Record<'pollVisibleSeconds' | 'pollBackgroundSeconds', SettingsRange>
 
 /**
- * The five fields' defaults.
+ * Default settings.
  *
- * Four are §5's; `pollVisibleSeconds` is a **deliberate, measured deviation** from the
- * design doc's 60s. `docs/v1-scope.md` §9 (line 17 and line 388) requires a real mail to
- * appear within **30 seconds**, and a poll interval bounds that: measured on the real
- * account, `visibleOnApi → rowed` was **57.9 s** at 60 s and **17.5 s** at 10 s
- * (`scripts/measure-latency.mjs`). No 60-second configuration can meet §9, so the
- * default follows the acceptance criterion rather than the suggestion — `docs/v1-scope.md`
- * §5 only pins the *range* (10–600), which both values satisfy.
- *
- * 10 s is the range minimum, i.e. the cheapest interval that makes the promise true; the
- * user can still raise it to 600 s in settings.
+ * `pollVisibleSeconds` defaults to 10s to satisfy §9's 30s arrival SLA.
+ * `pollBackgroundSeconds` defaults to 60s (ADR-0005 2026-12-01 revision) to keep
+ * tray-hidden notifications timely without matching foreground polling cost.
  */
 export const DEFAULT_SETTINGS: AppSettings = {
   pollVisibleSeconds: 10,
-  pollBackgroundSeconds: 300,
+  pollBackgroundSeconds: 60,
   syncOnLaunch: true,
   dailyFullScan: true,
   closeToTray: false,
+  launchOnStartup: false,
+  notifyOnNewMail: true,
+  notifyOnlyWhenHidden: true,
+  notifySound: 'system',
 }
+
+/** Notification fallback notice shared by main-process notifier and renderer store. */
+export const CUSTOM_SOUND_FALLBACK_REASON =
+  '自定义通知音效文件已失效或不可读，已自动回落为系统音效。'
+
+/** One-way main-to-renderer push channel names forwarded by preload. */
+export const APP_EVENT_CHANNELS = {
+  navigate: 'app:navigate',
+  playSound: 'app:play-sound',
+} as const
+
+/** DOM CustomEvent names dispatched onto `window` by preload. */
+export const RENDERER_EVENT_NAMES = {
+  navigate: 'mail-app:navigate',
+  playSound: 'mail-app:play-sound',
+} as const
 
 /** Clamps one numeric setting into its documented range. */
 export function clampSetting(key: keyof typeof SETTINGS_RANGES, value: number): number {

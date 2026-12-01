@@ -21,6 +21,7 @@ import type { AppSettings } from '../../src/shared/schemas/settings'
  */
 function settingsStore(overrides: Partial<AppSettings> = {}): SettingsStore {
   let current: AppSettings = { ...DEFAULT_SETTINGS, ...overrides }
+  let soundPath: string | null = null
   const listeners = new Set<(next: AppSettings) => void>()
   return {
     get: () => current,
@@ -33,6 +34,10 @@ function settingsStore(overrides: Partial<AppSettings> = {}): SettingsStore {
     subscribe: (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
+    },
+    getSoundPath: () => soundPath,
+    setSoundPath: (filePath) => {
+      soundPath = filePath
     },
   }
 }

@@ -47,6 +47,8 @@ export const IPC_CHANNELS = [
   'identity.update',
   'settings.get',
   'settings.set',
+  'settings.pickSound',
+  'settings.soundData',
 ] as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[number]

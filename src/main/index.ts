@@ -1,4 +1,15 @@
-import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  Notification,
+  safeStorage,
+  shell,
+  Tray,
+} from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { auditAction, createAuditWriter } from './core/audit'
@@ -41,12 +52,19 @@ import { createSettingsHandlers } from './ipc/settings'
 import { createSyncHandlers } from './ipc/sync'
 import { createIpcRouter, registerIpcHandlers, type IpcHandlerMap } from './ipc/registry'
 import { AppErrorException } from '../shared/errors'
+import { APP_EVENT_CHANNELS } from '../shared/settings'
+import type { AppNavigatePayload, AppPlaySoundPayload } from '../shared/schemas/settings'
 import { createExternalLinkOpener } from './external-links'
+import { createAppLifecycle, type AppLifecycle } from './lifecycle'
+import { createMailNotifier } from './notifications'
 import { createSdkApiKeyProbe } from './resend/sdk-probe'
 import { createSdkProvider } from './resend/sdk-provider'
-import { createSettingsStore } from './settings'
+import { createSettingsStore, type SettingsStore } from './settings'
 import { acquireSingleInstance, focusMainWindow } from './single-instance'
-import { buildWindowOptions, isAllowedNavigation } from './window'
+import { SOUND_FILE_EXTENSIONS, validateSoundFile } from './sound'
+import { applyLaunchOnStartup } from './startup'
+import { createAppTray, type AppTray } from './tray'
+import { APP_USER_MODEL_ID, buildWindowOptions, isAllowedNavigation } from './window'
 import type { SyncScheduler } from './core/sync/scheduler'
 
 const preloadPath = join(__dirname, '../preload/index.cjs')
@@ -61,6 +79,10 @@ const logger = getLogger()
 let mainWindow: BrowserWindow | null = null
 let database: MailDatabase | null = null
 let scheduler: SyncScheduler | null = null
+let lifecycle: AppLifecycle | null = null
+let tray: AppTray | null = null
+let lastLaunchOnStartup: boolean | null = null
+const activeNotifications = new Set<Notification>()
 
 /**
  * The archive lives under `userData` (`docs/v1-scope.md` §3); there is no
@@ -134,6 +156,13 @@ function createMainWindow(): void {
   window.on('restore', () => {
     if (window.isFocused()) scheduler?.setFocused(true)
   })
+  window.on('hide', () => scheduler?.setFocused(false))
+  window.on('show', () => {
+    if (window.isFocused()) scheduler?.setFocused(true)
+  })
+  window.on('close', (event) => {
+    lifecycle?.handleWindowClose(event)
+  })
 
   window.once('ready-to-show', () => window.show())
   window.on('closed', () => {
@@ -153,6 +182,57 @@ interface AppServices {
   handlers: IpcHandlerMap
   sync: SyncService
   syncState: ReturnType<typeof createSyncStateRepository>
+  settings: SettingsStore
+}
+
+function syncStartupRegistration(enabled: boolean): void {
+  if (lastLaunchOnStartup === enabled) return
+  lastLaunchOnStartup = enabled
+  const outcome = applyLaunchOnStartup(enabled, {
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    setLoginItemSettings: (options) => app.setLoginItemSettings(options),
+  })
+  if (!outcome.applied) {
+    logger.info({
+      module: 'startup',
+      operation: 'launchOnStartup',
+      message: `Skipped (${outcome.reason}) for launchOnStartup=${String(enabled)}`,
+    })
+  }
+}
+
+function isMainWindowForeground(): boolean {
+  if (mainWindow === null || mainWindow.isDestroyed()) return false
+  return mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused()
+}
+
+function sendToMainWindow(channel: string, payload: AppNavigatePayload | AppPlaySoundPayload): void {
+  if (mainWindow === null || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send(channel, payload)
+}
+
+function showDesktopNotification(options: {
+  title: string
+  body: string
+  silent: true
+  onClick: () => void
+}): void {
+  const notification = new Notification({
+    title: options.title,
+    body: options.body,
+    silent: options.silent,
+  })
+  activeNotifications.add(notification)
+  const release = () => {
+    activeNotifications.delete(notification)
+  }
+  notification.on('click', () => {
+    release()
+    options.onClick()
+  })
+  notification.on('close', release)
+  notification.show()
 }
 
 /**
@@ -182,6 +262,30 @@ function buildServices(archive: MailDatabase): AppServices {
   const attachmentRepository = createAttachmentRepository({ database: archive })
   const syncState = createSyncStateRepository({ database: archive })
   const settingsStore = createSettingsStore({ database: archive })
+
+  syncStartupRegistration(settingsStore.get().launchOnStartup)
+  settingsStore.subscribe((next) => {
+    syncStartupRegistration(next.launchOnStartup)
+  })
+
+  const notifier = createMailNotifier({
+    settings: settingsStore,
+    isWindowForeground: isMainWindowForeground,
+    isSupported: () => Notification.isSupported(),
+    showNotification: showDesktopNotification,
+    onOpenInbox: (mailId) => {
+      lifecycle?.restoreWindow()
+      sendToMainWindow(APP_EVENT_CHANNELS.navigate, {
+        view: 'inbox',
+        ...(mailId === undefined ? {} : { mailId }),
+      })
+    },
+    playSystemSound: () => shell.beep(),
+    playCustomSound: () => sendToMainWindow(APP_EVENT_CHANNELS.playSound, { mode: 'custom' }),
+    hasValidCustomSound: async (filePath) => (await validateSoundFile(filePath)) !== null,
+    onSoundFallback: (reason) =>
+      sendToMainWindow(APP_EVENT_CHANNELS.playSound, { mode: 'system', fallbackReason: reason }),
+  })
 
   // §6.1 rule 4 & §7.9: any send left mid-flight from a prior crash becomes `unknown` and is audited.
   const downgradedIds = outboundRepository.downgradeStaleSending()
@@ -249,6 +353,7 @@ function buildServices(archive: MailDatabase): AppServices {
     // B-05: archived bodies carry their inline images as `data:` URIs. Created once —
     // it resolves the provider per image, so a replaced key is still honoured.
     inlineImages: inlineImagesForStore(store),
+    onNewMails: (mails) => notifier.notifyNewMails(mails),
     logger: logger.child('sync'),
   })
 
@@ -285,7 +390,22 @@ function buildServices(archive: MailDatabase): AppServices {
       }),
     }),
 
-    ...createSettingsHandlers({ store: settingsStore }),
+    ...createSettingsHandlers({
+      store: settingsStore,
+      pickSoundFile: async () => {
+        const dialogOptions = {
+          title: '选择来信提示音',
+          properties: ['openFile' as const],
+          filters: [{ name: '音频文件', extensions: SOUND_FILE_EXTENSIONS }],
+        }
+        const result =
+          mainWindow !== null && !mainWindow.isDestroyed()
+            ? await dialog.showOpenDialog(mainWindow, dialogOptions)
+            : await dialog.showOpenDialog(dialogOptions)
+        if (result.canceled || result.filePaths.length === 0) return null
+        return result.filePaths[0] ?? null
+      },
+    }),
     ...createSyncHandlers({ service: sync }),
 
     /**
@@ -364,7 +484,7 @@ function buildServices(archive: MailDatabase): AppServices {
     }),
   }
 
-  return { handlers, sync, syncState }
+  return { handlers, sync, syncState, settings: settingsStore }
 }
 
 /**
@@ -472,11 +592,41 @@ const hasLock = acquireSingleInstance({
 })
 
 if (hasLock) {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId(APP_USER_MODEL_ID)
+  }
+  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+
   app.on('second-instance', bringExistingWindowForward)
 
   void app.whenReady().then(() => {
     database = openArchive()
     const services = buildServices(database)
+    lifecycle = createAppLifecycle({
+      settings: services.settings,
+      getWindow: () => mainWindow,
+      onWindowHidden: () => scheduler?.setFocused(false),
+      onWindowShown: () => {
+        if (mainWindow?.isFocused()) scheduler?.setFocused(true)
+      },
+      quit: () => app.quit(),
+    })
+
+    tray = createAppTray({
+      createTray: (iconDataUrl) => new Tray(nativeImage.createFromDataURL(iconDataUrl)),
+      buildMenu: (template) => Menu.buildFromTemplate(template),
+      openPath: (targetPath) => shell.openPath(targetPath),
+      userDataDir: app.getPath('userData'),
+      onShowWindow: () => lifecycle?.restoreWindow(),
+      onSyncNow: () => {
+        void services.sync.run({ full: false }).catch((error: unknown) => {
+          logger.warn({ module: 'tray', operation: 'sync-now', error })
+        })
+      },
+      onQuit: () => lifecycle?.requestQuit(),
+      logger: logger.child('tray'),
+    })
+
     const router = createIpcRouter(services.handlers, logger.child('ipc'))
     registerIpcHandlers(ipcMain, router)
     createMainWindow()
@@ -492,11 +642,17 @@ if (hasLock) {
     app.exit(1)
   })
 
+  app.on('before-quit', () => {
+    lifecycle?.markQuitting()
+  })
+
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit()
+    lifecycle?.handleWindowAllClosed()
   })
 
   app.on('will-quit', () => {
+    tray?.destroy()
+    tray = null
     scheduler?.stop()
     scheduler = null
     if (database !== null) {

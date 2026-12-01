@@ -455,4 +455,49 @@ describe('sync service · what the service records', () => {
     releases[0]?.()
     await first
   })
+
+  it('emits newly inserted mail summaries via onNewMails without body text', async () => {
+    const database = freshDatabase('mail-service-')
+    let counter = 0
+    const repository = createMailRepository({
+      database,
+      now: NOW,
+      newId: () => {
+        counter += 1
+        return `local-${String(counter)}`
+      },
+    })
+    const syncState = createSyncStateRepository({ database, now: NOW })
+    const provider = createFakeProvider({
+      inbound: [mail('re-1'), mail('re-2'), mail('re-3')],
+    })
+    const runner = createSyncRunner({
+      provider,
+      repository,
+      syncState,
+      pageSize: 50,
+      retry: async () => {},
+    })
+    const onNewMails = vi.fn()
+    const service = createSyncService({
+      runner,
+      syncState,
+      settings: { get: () => DEFAULT_SETTINGS, subscribe: () => () => {} },
+      clock: { now: Date.now, setTimeout: () => 0, clearTimeout: () => {} },
+      now: NOW,
+      onNewMails,
+    })
+
+    await service.run({ full: false })
+
+    expect(onNewMails).toHaveBeenCalledTimes(1)
+    const delivered = onNewMails.mock.calls[0]?.[0] as { id: string; from: string; subject: string }[]
+    expect(delivered).toHaveLength(3)
+    expect(delivered[0]).toEqual({
+      id: expect.stringMatching(/^local-/),
+      from: 'sender@example.test',
+      subject: expect.any(String),
+    })
+    expect(JSON.stringify(delivered)).not.toContain('"body"')
+  })
 })

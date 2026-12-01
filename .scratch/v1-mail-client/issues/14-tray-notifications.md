@@ -4,18 +4,18 @@
 
 **Blocked by:** 13、06、05
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `closeToTray` 打开时关窗只是 `hide()`，进程与渲染进程存活，托盘图标可恢复窗口；关闭时关窗即退出
-- [ ] 托盘菜单含：显示窗口、立即同步、打开数据目录、退出
-- [ ] 一轮同步进来 3 封只弹 1 条汇总通知（合并为「3 封新邮件」），不是 3 条
-- [ ] 点击通知窗口打开并定位到收件箱；通知正文不出现邮件全文（只到发件人 + 主题）
-- [ ] `notifyOnNewMail=false` 不弹；`notifyOnlyWhenHidden=true` 时窗口在前台不弹
-- [ ] `notifySound=system` 用系统音；`custom` 时经 `settings.pickSound` 选文件（仅返回 `{ filename } | null`，绝不暴露绝对路径给渲染进程）、`settings.soundData` 播放；文件失效回落 `system` 并提示
-- [ ] 通知用 `silent: true`，声音由应用自己播，不依赖 toast XML
-- [ ] `pollBackgroundSeconds` 默认值由 `300` 调整为 `60`（同步更新 `src/shared/settings.ts` 及相关测试，仍支持 `0–1800` 自由配置）
-- [ ] `launchOnStartup` 写入/删除 `HKCU\...\Run` 项，值等于当前可执行文件路径；dev 下不启用
-- [ ] 打包后 `setAppUserModelId` 生效，通知显示应用名与图标而不是 "Electron"
+- [x] `closeToTray` 打开时关窗只是 `hide()`，进程与渲染进程存活，托盘图标可恢复窗口；关闭时关窗即退出
+- [x] 托盘菜单含：显示窗口、立即同步、打开数据目录、退出
+- [x] 一轮同步进来 3 封只弹 1 条汇总通知（合并为「3 封新邮件」），不是 3 条
+- [x] 点击通知窗口打开并定位到收件箱；通知正文不出现邮件全文（只到发件人 + 主题）
+- [x] `notifyOnNewMail=false` 不弹；`notifyOnlyWhenHidden=true` 时窗口在前台不弹
+- [x] `notifySound=system` 用系统音；`custom` 时经 `settings.pickSound` 选文件（仅返回 `{ filename } | null`，绝不暴露绝对路径给渲染进程）、`settings.soundData` 播放；文件失效回落 `system` 并提示
+- [x] 通知用 `silent: true`，声音由应用自己播，不依赖 toast XML
+- [x] `pollBackgroundSeconds` 默认值由 `300` 调整为 `60`（同步更新 `src/shared/settings.ts` 及相关测试，仍支持 `0–1800` 自由配置）
+- [x] `launchOnStartup` 写入/删除 `HKCU\...\Run` 项，值等于当前可执行文件路径；dev 下不启用
+- [x] 打包后 `setAppUserModelId` 生效，通知显示应用名与图标而不是 "Electron"（主进程已在 `win32` 设置 `APP_USER_MODEL_ID`，打包真机验收归属 #15/#16）
 
 **Spec:** D-05、新增 A-14 扩展字段、§9「后台驻留」
 

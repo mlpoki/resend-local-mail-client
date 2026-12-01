@@ -1,6 +1,10 @@
 import { AppErrorException } from '../shared/errors'
 import { DEFAULT_SETTINGS, clampSetting } from '../shared/settings'
-import { appSettingsSchema, type AppSettings } from '../shared/schemas/settings'
+import {
+  appSettingsSchema,
+  notifySoundSchema,
+  type AppSettings,
+} from '../shared/schemas/settings'
 import type { MailDatabase } from './db'
 
 /**
@@ -20,6 +24,8 @@ import type { MailDatabase } from './db'
  *  3. **A refused patch writes nothing.** A type error anywhere in the patch
  *     aborts the whole call: a partially applied patch is a settings object
  *     nobody asked for.
+ *  4. **`notifySoundPath` is main-process-only.** It lives in the same table
+ *     under a private key, never returned by `get()` and never accepted by `set()`.
  *
  * The store does not import `electron`; the database is passed in, so the rules
  * above are unit-testable.
@@ -43,7 +49,13 @@ export interface SettingsStore {
    * that knows a write happened.
    */
   subscribe(listener: (settings: AppSettings) => void): () => void
+  /** Reads the main-process-only custom notification sound path. */
+  getSoundPath(): string | null
+  /** Persists or clears the main-process-only custom notification sound path. */
+  setSoundPath(filePath: string | null): void
 }
+
+const SOUND_PATH_KEY = 'notifySoundPath'
 
 /** Field order used when writing, so the table's rows read in a stable order. */
 const FIELDS = [
@@ -52,6 +64,10 @@ const FIELDS = [
   'syncOnLaunch',
   'dailyFullScan',
   'closeToTray',
+  'launchOnStartup',
+  'notifyOnNewMail',
+  'notifyOnlyWhenHidden',
+  'notifySound',
 ] as const satisfies readonly (keyof AppSettings)[]
 
 /**
@@ -65,6 +81,10 @@ function readValue(raw: string | undefined, key: keyof AppSettings): unknown {
   if (raw === undefined) return DEFAULT_SETTINGS[key]
   try {
     const parsed: unknown = JSON.parse(raw)
+    if (key === 'notifySound') {
+      const sound = notifySoundSchema.safeParse(parsed)
+      return sound.success ? sound.data : DEFAULT_SETTINGS.notifySound
+    }
     if (typeof parsed !== typeof DEFAULT_SETTINGS[key]) return DEFAULT_SETTINGS[key]
     return parsed
   } catch {
@@ -80,6 +100,7 @@ export function createSettingsStore(options: SettingsStoreOptions): SettingsStor
   const writeStatement = database.prepare(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value',
   )
+  const deleteStatement = database.prepare('DELETE FROM settings WHERE key = ?')
 
   function get(): AppSettings {
     const merged: Record<string, unknown> = {}
@@ -99,6 +120,10 @@ export function createSettingsStore(options: SettingsStoreOptions): SettingsStor
       syncOnLaunch: Boolean(merged['syncOnLaunch']),
       dailyFullScan: Boolean(merged['dailyFullScan']),
       closeToTray: Boolean(merged['closeToTray']),
+      launchOnStartup: Boolean(merged['launchOnStartup']),
+      notifyOnNewMail: Boolean(merged['notifyOnNewMail']),
+      notifyOnlyWhenHidden: Boolean(merged['notifyOnlyWhenHidden']),
+      notifySound: notifySoundSchema.catch(DEFAULT_SETTINGS.notifySound).parse(merged['notifySound']),
     }
     return candidate
   }
@@ -126,6 +151,12 @@ export function createSettingsStore(options: SettingsStoreOptions): SettingsStor
     if (parsed.data.syncOnLaunch !== undefined) updates.syncOnLaunch = parsed.data.syncOnLaunch
     if (parsed.data.dailyFullScan !== undefined) updates.dailyFullScan = parsed.data.dailyFullScan
     if (parsed.data.closeToTray !== undefined) updates.closeToTray = parsed.data.closeToTray
+    if (parsed.data.launchOnStartup !== undefined) updates.launchOnStartup = parsed.data.launchOnStartup
+    if (parsed.data.notifyOnNewMail !== undefined) updates.notifyOnNewMail = parsed.data.notifyOnNewMail
+    if (parsed.data.notifyOnlyWhenHidden !== undefined) {
+      updates.notifyOnlyWhenHidden = parsed.data.notifyOnlyWhenHidden
+    }
+    if (parsed.data.notifySound !== undefined) updates.notifySound = parsed.data.notifySound
     return updates
   }
 
@@ -145,6 +176,25 @@ export function createSettingsStore(options: SettingsStoreOptions): SettingsStor
     return next
   }
 
+  function getSoundPath(): string | null {
+    const row = readStatement.get(SOUND_PATH_KEY) as { value: string } | undefined
+    if (row === undefined) return null
+    try {
+      const parsed: unknown = JSON.parse(row.value)
+      return typeof parsed === 'string' && parsed.trim().length > 0 ? parsed : null
+    } catch {
+      return null
+    }
+  }
+
+  function setSoundPath(filePath: string | null): void {
+    if (filePath === null || filePath.trim().length === 0) {
+      deleteStatement.run(SOUND_PATH_KEY)
+      return
+    }
+    writeStatement.run(SOUND_PATH_KEY, JSON.stringify(filePath))
+  }
+
   return {
     get,
     set,
@@ -152,5 +202,7 @@ export function createSettingsStore(options: SettingsStoreOptions): SettingsStor
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
+    getSoundPath,
+    setSoundPath,
   }
 }

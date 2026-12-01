@@ -1,6 +1,7 @@
 import type { BrowserWindowConstructorOptions } from 'electron'
 
 export const APP_TITLE = 'Resend Local Mail'
+export const APP_USER_MODEL_ID = 'com.resend.localmail'
 
 /**
  * Every window created by the app gets the same hardened webPreferences:
@@ -23,6 +24,7 @@ export function buildWindowOptions(preloadPath: string): BrowserWindowConstructo
       webSecurity: true,
       allowRunningInsecureContent: false,
       spellcheck: false,
+      backgroundThrottling: false,
     },
   }
 }

@@ -64,4 +64,6 @@ export const CHANNEL_INPUT_SCHEMAS: Record<IpcChannel, ZodType> = {
   'identity.update': identityUpdateInput,
   'settings.get': noInput,
   'settings.set': settingsSetInput,
+  'settings.pickSound': noInput,
+  'settings.soundData': noInput,
 }
