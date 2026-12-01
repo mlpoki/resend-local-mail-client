@@ -271,7 +271,7 @@ async function main() {
     'settings.get returns the documented defaults',
     defaults?.ok === true &&
       defaults.data.pollVisibleSeconds === 10 &&
-      defaults.data.pollBackgroundSeconds === 300 &&
+      defaults.data.pollBackgroundSeconds === 60 &&
       defaults.data.syncOnLaunch === true &&
       defaults.data.dailyFullScan === true,
     JSON.stringify(defaults?.data ?? {}),
