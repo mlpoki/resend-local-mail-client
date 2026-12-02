@@ -408,7 +408,13 @@ async function promote(id: string): Promise<void> {
 .row[data-usable='false'] .notice { background: var(--md-neutral-bg); color: var(--md-neutral-text); }
 .ok-note { background: var(--md-success-bg); color: var(--md-success-text); }
 
-.edit { margin-top: 12px; padding: 14px 16px; border-radius: var(--md-radius-panel); background: var(--md-surface-container); }
+.edit {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--md-hairline);
+  border-radius: var(--md-radius-panel);
+  background: var(--md-surface-container);
+}
 .edit .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .edit-address { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; overflow-wrap: anywhere; }
 .edit-address-note { color: var(--md-text-muted); font-size: 12px; }

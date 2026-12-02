@@ -1,4 +1,4 @@
-import type { BrowserWindowConstructorOptions } from 'electron'
+import type { BrowserWindowConstructorOptions, NativeImage } from 'electron'
 
 export const APP_TITLE = 'Resend Local Mail'
 export const APP_USER_MODEL_ID = 'com.resend.localmail'
@@ -7,7 +7,10 @@ export const APP_USER_MODEL_ID = 'com.resend.localmail'
  * Every window created by the app gets the same hardened webPreferences:
  * no Node in the renderer, context isolation on, Electron sandbox on.
  */
-export function buildWindowOptions(preloadPath: string): BrowserWindowConstructorOptions {
+export function buildWindowOptions(
+  preloadPath: string,
+  icon?: NativeImage,
+): BrowserWindowConstructorOptions {
   return {
     width: 1280,
     height: 820,
@@ -15,6 +18,8 @@ export function buildWindowOptions(preloadPath: string): BrowserWindowConstructo
     minHeight: 640,
     show: false,
     title: APP_TITLE,
+    autoHideMenuBar: true,
+    ...(icon === undefined ? {} : { icon }),
     backgroundColor: '#f6f7fb',
     webPreferences: {
       preload: preloadPath,

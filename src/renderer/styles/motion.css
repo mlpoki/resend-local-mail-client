@@ -2,13 +2,50 @@
   --md-motion-emphasized: cubic-bezier(0.2, 0, 0, 1);
   --md-motion-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
   --md-motion-enter-duration: 180ms;
-  --md-motion-exit-duration: 150ms;
+  --md-motion-exit-duration: 120ms;
   --md-motion-state: 150ms cubic-bezier(0.2, 0, 0, 1);
-  --md-motion-view-offset: 6px;
+  --md-motion-sidebar-duration: 220ms;
+  --md-motion-pill-duration: 240ms;
+  --md-motion-view-offset: 8px;
   --md-motion-dialog-scale: 0.96;
 }
 
 .m3-view-enter-active { animation: m3-view-in var(--md-motion-enter-duration) var(--md-motion-emphasized); }
+
+.m3-page-enter-active {
+  transition:
+    opacity var(--md-motion-enter-duration) var(--md-motion-emphasized),
+    transform var(--md-motion-enter-duration) var(--md-motion-emphasized);
+}
+.m3-page-leave-active {
+  transition: opacity var(--md-motion-exit-duration) var(--md-motion-exit);
+  pointer-events: none;
+}
+.m3-page-enter-from {
+  opacity: 0;
+  transform: translateY(var(--md-motion-view-offset));
+}
+.m3-page-leave-to {
+  opacity: 0;
+}
+
+.m3-popover-enter-active,
+.m3-popover-leave-active {
+  transition:
+    opacity var(--md-motion-enter-duration) var(--md-motion-emphasized),
+    transform var(--md-motion-enter-duration) var(--md-motion-emphasized);
+}
+.m3-popover-leave-active {
+  transition-duration: var(--md-motion-exit-duration);
+  transition-timing-function: var(--md-motion-exit);
+  pointer-events: none;
+}
+.m3-popover-enter-from,
+.m3-popover-leave-to {
+  opacity: 0;
+  transform: scale(var(--md-motion-dialog-scale));
+}
+
 .m3-dialog-enter-active, .m3-dialog-leave-active {
   transition: opacity var(--md-motion-enter-duration) var(--md-motion-emphasized);
 }
@@ -18,14 +55,16 @@
   pointer-events: none;
 }
 .m3-dialog-enter-from, .m3-dialog-leave-to { opacity: 0; }
-.m3-dialog-enter-active > .link-dialog, .m3-dialog-leave-active > .link-dialog {
+.m3-dialog-enter-active > :is(.link-dialog, .m3-dialog-card),
+.m3-dialog-leave-active > :is(.link-dialog, .m3-dialog-card) {
   transition: transform var(--md-motion-enter-duration) var(--md-motion-emphasized);
 }
-.m3-dialog-leave-active > .link-dialog {
+.m3-dialog-leave-active > :is(.link-dialog, .m3-dialog-card) {
   transition-duration: var(--md-motion-exit-duration);
   transition-timing-function: var(--md-motion-exit);
 }
-.m3-dialog-enter-from > .link-dialog, .m3-dialog-leave-to > .link-dialog {
+.m3-dialog-enter-from > :is(.link-dialog, .m3-dialog-card),
+.m3-dialog-leave-to > :is(.link-dialog, .m3-dialog-card) {
   transform: scale(var(--md-motion-dialog-scale));
 }
 
@@ -35,12 +74,17 @@
   from { opacity: 0; transform: translateY(var(--md-motion-view-offset)); }
 }
 @keyframes m3-fade-in { from { opacity: 0; } }
+@keyframes m3-spin {
+  to { transform: rotate(360deg); }
+}
 
 @media (prefers-reduced-motion: reduce) {
   :root {
     --md-motion-enter-duration: 0ms;
     --md-motion-exit-duration: 0ms;
     --md-motion-state: 0ms;
+    --md-motion-sidebar-duration: 0ms;
+    --md-motion-pill-duration: 0ms;
     --md-motion-view-offset: 0px;
     --md-motion-dialog-scale: 1;
   }

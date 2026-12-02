@@ -87,8 +87,9 @@ async function settledScreen(handle) {
   )
 }
 
-/** Saves a key through the real IPC channel. */
+/** Saves a key through the real IPC channel after ensuring preload bridge is ready. */
 async function saveKey(handle, key) {
+  await status(handle)
   return handle.cdp.evaluate(`
     (async () => JSON.stringify(await window.api.credential.set({ apiKey: ${JSON.stringify(key)} })))()
   `)

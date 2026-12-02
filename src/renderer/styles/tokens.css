@@ -31,9 +31,13 @@
   --md-danger-text: #c5221f;
   --md-neutral-bg: #f1f3f4;
   --md-neutral-text: #5f6368;
-  --md-alpha: var(--md-surface-alpha, 0.82);
+  --md-alpha: var(--md-surface-alpha, 0.68);
   --md-backdrop-blur: 20px;
   --md-topbar: var(--md-bg-canvas);
+  --md-sidebar-bg: var(--md-surface-container-low);
+  --md-toolbar-bg: transparent;
+  --md-popover-bg: var(--md-surface-workspace);
+  --md-glass-border: var(--md-hairline);
   --md-workspace-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
   --md-workspace-edge: transparent;
   --md-canvas-layout: 1120px;
@@ -77,18 +81,49 @@
   --md-danger-text: #f28b82;
   --md-neutral-bg: #2d2e30;
   --md-neutral-text: #bdc1c6;
+  --md-sidebar-bg: #18191b;
+  --md-toolbar-bg: transparent;
+  --md-popover-bg: #242629;
+  --md-glass-border: var(--md-hairline);
   --md-workspace-shadow: none;
   --md-workspace-edge: var(--md-hairline);
 }
 
 :root[data-background]:not([data-background='none']) {
   --md-surface-workspace: rgba(255, 255, 255, var(--md-alpha));
-  --md-topbar: rgba(246, 248, 252, var(--md-alpha));
+  --md-sidebar-bg: rgba(248, 250, 254, calc(var(--md-alpha) * 0.92));
+  --md-topbar: rgba(246, 248, 252, calc(var(--md-alpha) * 0.85));
+  --md-toolbar-bg: rgba(255, 255, 255, 0.28);
+  --md-surface-container-low: rgba(255, 255, 255, 0.34);
+  --md-surface-container: rgba(255, 255, 255, 0.46);
+  --md-surface-container-high: rgba(255, 255, 255, 0.58);
+  --md-search: rgba(255, 255, 255, 0.42);
+  --md-popover-bg: rgba(255, 255, 255, 0.88);
+  --md-success-bg: rgba(230, 244, 234, 0.72);
+  --md-info-bg: rgba(232, 240, 254, 0.72);
+  --md-warning-bg: rgba(254, 247, 224, 0.78);
+  --md-danger-bg: rgba(252, 232, 230, 0.78);
+  --md-neutral-bg: rgba(241, 243, 244, 0.66);
   --md-glass-filter: blur(var(--md-backdrop-blur));
-  --md-workspace-edge: var(--md-hairline);
+  --md-glass-border: rgba(255, 255, 255, 0.45);
+  --md-workspace-edge: rgba(255, 255, 255, 0.45);
 }
 
 :root[data-theme='dark'][data-background]:not([data-background='none']) {
-  --md-surface-workspace: rgba(30, 31, 34, var(--md-alpha));
-  --md-topbar: rgba(19, 19, 20, var(--md-alpha));
+  --md-surface-workspace: rgba(22, 24, 28, var(--md-alpha));
+  --md-sidebar-bg: rgba(16, 18, 22, calc(var(--md-alpha) * 0.9));
+  --md-topbar: rgba(19, 19, 20, calc(var(--md-alpha) * 0.85));
+  --md-toolbar-bg: rgba(18, 20, 24, 0.3);
+  --md-surface-container-low: rgba(255, 255, 255, 0.06);
+  --md-surface-container: rgba(255, 255, 255, 0.10);
+  --md-surface-container-high: rgba(255, 255, 255, 0.15);
+  --md-search: rgba(18, 20, 24, 0.38);
+  --md-popover-bg: rgba(28, 30, 35, 0.88);
+  --md-success-bg: rgba(30, 58, 42, 0.68);
+  --md-info-bg: rgba(30, 50, 82, 0.68);
+  --md-warning-bg: rgba(63, 50, 21, 0.72);
+  --md-danger-bg: rgba(68, 35, 34, 0.72);
+  --md-neutral-bg: rgba(255, 255, 255, 0.10);
+  --md-glass-border: rgba(255, 255, 255, 0.12);
+  --md-workspace-edge: rgba(255, 255, 255, 0.12);
 }

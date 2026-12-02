@@ -97,11 +97,15 @@ export function isUnread(row: { isRead: boolean }): boolean {
  * adjacent `archived`/`starred` pair reads as "where it went" rather than being split by the
  * inbox.
  */
-export const FOLDER_TABS: readonly { folder: MailFolder; label: string }[] = [
-  { folder: 'inbox', label: '收件箱' },
-  { folder: 'starred', label: '星标' },
-  { folder: 'archived', label: '归档' },
-  { folder: 'trash', label: '回收站' },
+export const FOLDER_TABS: readonly {
+  folder: MailFolder
+  label: string
+  icon: 'inbox' | 'star' | 'archive' | 'trash'
+}[] = [
+  { folder: 'inbox', label: '收件箱', icon: 'inbox' },
+  { folder: 'starred', label: '星标', icon: 'star' },
+  { folder: 'archived', label: '归档', icon: 'archive' },
+  { folder: 'trash', label: '回收站', icon: 'trash' },
 ]
 
 /**
@@ -194,6 +198,7 @@ export function isTypingTarget(target: {
  * 「还有 16 个」; a layout-driven count would be unknowable in a test.
  */
 export const ADDRESS_CHIP_LIMIT = 8
+export const SIDEBAR_ADDRESS_LIMIT = 4
 
 export interface ChipSlice<T> {
   /** The chips to render now. */
@@ -218,12 +223,13 @@ export function visibleChips<T extends { address: string }>(
   chips: readonly T[],
   activeAddress: string | null,
   expanded: boolean,
+  limit: number = ADDRESS_CHIP_LIMIT,
 ): ChipSlice<T> {
-  if (expanded || chips.length <= ADDRESS_CHIP_LIMIT) {
+  if (expanded || chips.length <= limit) {
     return { shown: [...chips], hidden: 0, expanded, toggleLabel: null }
   }
 
-  const shown = chips.slice(0, ADDRESS_CHIP_LIMIT)
+  const shown = chips.slice(0, limit)
   const active = activeAddress === null ? undefined : chips.find((chip) => chip.address === activeAddress)
   if (active !== undefined && !shown.includes(active)) shown.push(active)
 

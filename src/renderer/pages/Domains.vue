@@ -212,7 +212,7 @@ function cancelDelete(): void {
         </p>
 
         <!-- DNS table, rendered only from the snapshot. -->
-        <div v-if="expandedId === domain.id" class="records" data-testid="dns-table">
+        <div v-if="expandedId === domain.id" class="records m3-fade-in" data-testid="dns-table">
           <p v-if="domain.records === null" class="hint" data-testid="records-unknown">
             这次刷新没有带 DNS 记录（列表接口不返回）。点「立即验证」重新读取。
           </p>
@@ -288,6 +288,7 @@ function cancelDelete(): void {
 .records {
   margin-top: 12px;
   padding: 12px;
+  border: 1px solid var(--md-hairline);
   border-radius: var(--md-radius-panel);
   background: var(--md-surface-container-low);
   overflow-x: auto;

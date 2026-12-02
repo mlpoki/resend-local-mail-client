@@ -10,6 +10,7 @@
 
 import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -190,10 +191,24 @@ export async function resolveElectronBinary() {
   throw new Error(`no usable Electron binary: ${lastError?.message ?? 'unknown'}`)
 }
 
+/** Allocates an ephemeral free TCP port on 127.0.0.1 to avoid collisions with existing listeners. */
+async function allocateFreePort() {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer()
+    server.unref()
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      server.close((err) => (err ? reject(err) : resolvePort(port)))
+    })
+  })
+}
+
 /** Launches the app on a throwaway profile and waits for the CDP target. */
 async function smokeLaunch(binary) {
   const profile = mkdtempSync(join(tmpdir(), 'resend-smoke-'))
-  const port = 9300 + Math.floor(Math.random() * 400)
+  const port = await allocateFreePort()
   const env = appEnvironment()
 
   const child = spawn(
@@ -252,12 +267,10 @@ export function appEnvironment() {
 
 // ------------------------------------------------------------ app lifecycle
 
-let nextPort = 9330
-
 /** Launches the built app on its own profile and returns a handle. */
 export async function launch(profileDir) {
   const binary = await resolveElectronBinary()
-  const port = nextPort++
+  const port = await allocateFreePort()
 
   // `--user-data-dir` is Electron's own switch, so the run gets a throwaway
   // profile without any test-only seam in the app's source.

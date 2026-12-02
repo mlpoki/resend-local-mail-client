@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import type { NativeImage } from 'electron'
+import { APP_TRAY_ICON_DATA_URL, createAppIconPng } from '../../src/main/app-icon'
 import { APP_TITLE, buildWindowOptions, isAllowedNavigation } from '../../src/main/window'
 
 describe('buildWindowOptions', () => {
-  it('isolates the renderer and enables the Electron sandbox', () => {
+  it('isolates the renderer, hides menu bar, and enables the Electron sandbox', () => {
     const options = buildWindowOptions('C:/app/out/preload/index.cjs')
     const prefs = options.webPreferences
 
@@ -13,8 +15,27 @@ describe('buildWindowOptions', () => {
     expect(prefs?.allowRunningInsecureContent).toBe(false)
     expect(prefs?.preload).toBe('C:/app/out/preload/index.cjs')
     expect(options.title).toBe(APP_TITLE)
+    expect(options.autoHideMenuBar).toBe(true)
+    expect(options.icon).toBeUndefined()
     // Don't paint a blank window before the renderer is ready.
     expect(options.show).toBe(false)
+  })
+
+  it('forwards an optional native icon when provided', () => {
+    const fakeIcon = { isEmpty: () => false } as unknown as NativeImage
+    const options = buildWindowOptions('C:/app/out/preload/index.cjs', fakeIcon)
+    expect(options.icon).toBe(fakeIcon)
+  })
+})
+
+describe('createAppIconPng', () => {
+  it('generates a valid 256x256 PNG with IHDR dimensions and tray data URL', () => {
+    const png = createAppIconPng(256)
+    expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    expect(png.subarray(12, 16).toString('ascii')).toBe('IHDR')
+    expect(png.readUInt32BE(16)).toBe(256)
+    expect(png.readUInt32BE(20)).toBe(256)
+    expect(APP_TRAY_ICON_DATA_URL.startsWith('data:image/png;base64,')).toBe(true)
   })
 })
 

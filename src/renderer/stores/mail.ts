@@ -46,6 +46,35 @@ export type MailRow = MailListRow
 export type AddressEntry = AddressSummary
 type PageData = MailListPage
 
+export const MAIL_PAGE_SIZES = [10, 20, 50, 100] as const
+export type MailPageSize = (typeof MAIL_PAGE_SIZES)[number]
+const DEFAULT_PAGE_SIZE: MailPageSize = 20
+const PAGE_SIZE_STORAGE_KEY = 'mailPageSize'
+
+function isValidPageSize(value: unknown): value is MailPageSize {
+  return typeof value === 'number' && (MAIL_PAGE_SIZES as readonly number[]).includes(value)
+}
+
+function readSavedPageSize(): MailPageSize {
+  try {
+    if (typeof localStorage === 'undefined') return DEFAULT_PAGE_SIZE
+    const raw = Number(localStorage.getItem(PAGE_SIZE_STORAGE_KEY))
+    return isValidPageSize(raw) ? raw : DEFAULT_PAGE_SIZE
+  } catch {
+    return DEFAULT_PAGE_SIZE
+  }
+}
+
+function savePageSize(size: MailPageSize): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(size))
+    }
+  } catch {
+    // Ignore storage unavailability in sandboxed environments.
+  }
+}
+
 /** The outcome of a write, so a component can react without catching. */
 export type FlagOutcome = { ok: true } | { ok: false; code: AppErrorCode }
 
@@ -57,6 +86,9 @@ const addresses = ref<AddressEntry[]>([])
 const total = ref(0)
 const unreadTotal = ref(0)
 const nextCursor = ref<string | null>(null)
+const pageSize = ref<MailPageSize>(readSavedPageSize())
+const pageIndex = ref(1)
+const pageCursors = ref<(string | null)[]>([null])
 const loading = ref(false)
 const loadingMore = ref(false)
 /** True once a page has been read, so "empty" can be told apart from "not loaded". */
@@ -68,16 +100,26 @@ const actionError = ref<string | null>(null)
 
 /** Whether another page exists *for the current filter*. */
 const hasMore = computed(() => nextCursor.value !== null)
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
+const hasPrevPage = computed(() => pageIndex.value > 1)
+const hasNextPage = computed(() => nextCursor.value !== null)
 
 /** The request for the current filter, with blanks omitted rather than sent empty. */
-function filterInput(): { folder: MailFolder; address?: string; query?: string } {
+function filterInput(): { folder: MailFolder; limit: MailPageSize; address?: string; query?: string } {
   const trimmedAddress = address.value?.trim() ?? ''
   const trimmedQuery = query.value.trim()
   return {
     folder: folder.value,
+    limit: pageSize.value,
     ...(trimmedAddress.length > 0 ? { address: trimmedAddress } : {}),
     ...(trimmedQuery.length > 0 ? { query: trimmedQuery } : {}),
   }
+}
+
+function resetPagination(): void {
+  pageIndex.value = 1
+  pageCursors.value = [null]
+  nextCursor.value = null
 }
 
 /**
@@ -100,13 +142,16 @@ async function refresh(): Promise<void> {
     return
   }
   loading.value = true
-  nextCursor.value = null
+  resetPagination()
   try {
     const page = await callIpc<PageData>(() => bridge().mail.list(filterInput()))
     rows.value = page.rows
     total.value = page.total
     unreadTotal.value = page.unreadTotal
     nextCursor.value = page.nextCursor
+    if (page.nextCursor !== null) {
+      pageCursors.value = [null, page.nextCursor]
+    }
     loaded.value = true
     error.value = null
   } catch (failure) {
@@ -119,6 +164,59 @@ async function refresh(): Promise<void> {
   // Independent of the page's success: a failed page read still leaves the chip list worth
   // refreshing, and a failed chip read must not blank a good page.
   await refreshAddresses()
+}
+
+async function fetchPageAt(targetIndex: number, cursor: string | null): Promise<boolean> {
+  if (!window.api || loading.value || loadingMore.value) return false
+  loading.value = true
+  try {
+    const input = cursor === null ? filterInput() : { ...filterInput(), cursor }
+    const page = await callIpc<PageData>(() => bridge().mail.list(input))
+    rows.value = page.rows
+    total.value = page.total
+    unreadTotal.value = page.unreadTotal
+    nextCursor.value = page.nextCursor
+    pageIndex.value = targetIndex
+    const nextStack = pageCursors.value.slice(0, targetIndex)
+    if (page.nextCursor !== null) {
+      nextStack[targetIndex] = page.nextCursor
+    }
+    pageCursors.value = nextStack
+    loaded.value = true
+    error.value = null
+    return true
+  } catch (failure) {
+    error.value = toError(failure)
+    return false
+  } finally {
+    loading.value = false
+  }
+}
+
+async function nextPage(): Promise<void> {
+  const cursor = nextCursor.value
+  if (cursor === null) return
+  await fetchPageAt(pageIndex.value + 1, cursor)
+}
+
+async function prevPage(): Promise<void> {
+  if (pageIndex.value <= 1) return
+  const targetIndex = pageIndex.value - 1
+  const cursor = pageCursors.value[targetIndex - 1] ?? null
+  await fetchPageAt(targetIndex, cursor)
+}
+
+async function firstPage(): Promise<void> {
+  if (pageIndex.value <= 1) return
+  await fetchPageAt(1, null)
+}
+
+function setPageSize(size: MailPageSize): Promise<void> {
+  const normalized = isValidPageSize(size) ? size : DEFAULT_PAGE_SIZE
+  pageSize.value = normalized
+  savePageSize(normalized)
+  resetPagination()
+  return refresh()
 }
 
 /** Appends the next page. A no-op before the first page, or when there is no next page. */
@@ -269,15 +367,18 @@ async function refreshAddresses(): Promise<void> {
 
 function setFolder(next: MailFolder): void {
   folder.value = next
+  resetPagination()
 }
 
 /** `null` clears the address filter. */
 function setAddress(next: string | null): void {
   address.value = next
+  resetPagination()
 }
 
 function setQuery(next: string): void {
   query.value = next
+  resetPagination()
 }
 
 /** What a bulk mark did, so the button can report a partial result honestly. */
@@ -376,6 +477,11 @@ export interface MailState {
   readonly addresses: Readonly<typeof addresses>
   readonly total: Readonly<typeof total>
   readonly unreadTotal: Readonly<typeof unreadTotal>
+  readonly pageSize: Readonly<typeof pageSize>
+  readonly pageIndex: Readonly<typeof pageIndex>
+  readonly pageCount: Readonly<typeof pageCount>
+  readonly hasPrevPage: Readonly<typeof hasPrevPage>
+  readonly hasNextPage: Readonly<typeof hasNextPage>
   readonly loading: Readonly<typeof loading>
   readonly loadingMore: Readonly<typeof loadingMore>
   readonly loaded: Readonly<typeof loaded>
@@ -384,6 +490,10 @@ export interface MailState {
   readonly actionError: Readonly<typeof actionError>
   refresh(): Promise<void>
   loadMore(): Promise<void>
+  nextPage(): Promise<void>
+  prevPage(): Promise<void>
+  firstPage(): Promise<void>
+  setPageSize(size: MailPageSize): Promise<void>
   refreshAddresses(): Promise<void>
   setFolder(next: MailFolder): void
   setAddress(next: string | null): void
@@ -402,6 +512,11 @@ const state: MailState = {
   addresses,
   total,
   unreadTotal,
+  pageSize,
+  pageIndex,
+  pageCount,
+  hasPrevPage,
+  hasNextPage,
   loading,
   loadingMore,
   loaded,
@@ -410,6 +525,10 @@ const state: MailState = {
   actionError,
   refresh,
   loadMore,
+  nextPage,
+  prevPage,
+  firstPage,
+  setPageSize,
   refreshAddresses,
   setFolder,
   setAddress,
@@ -433,7 +552,8 @@ export function resetMailStore(): void {
   addresses.value = []
   total.value = 0
   unreadTotal.value = 0
-  nextCursor.value = null
+  pageSize.value = DEFAULT_PAGE_SIZE
+  resetPagination()
   loading.value = false
   loadingMore.value = false
   loaded.value = false

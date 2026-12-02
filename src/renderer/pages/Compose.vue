@@ -494,7 +494,10 @@ select { min-height: 42px; }
 }
 .banner-ok { background: var(--md-success-bg); color: var(--md-success-text); }
 .banner-error { background: var(--md-danger-bg); color: var(--md-danger-text); }
-.preview-box { background: var(--md-surface-container-low); }
+.preview-box {
+  border: 1px solid var(--md-hairline);
+  background: var(--md-surface-container-low);
+}
 .preview-box h3 { margin: 0 0 10px; font-size: 15px; font-weight: 650; }
 .preview-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .preview-label { margin: 0 0 6px; color: var(--md-text-muted); font-size: 12px; }

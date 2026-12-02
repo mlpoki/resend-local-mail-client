@@ -63,6 +63,7 @@ import { createSettingsStore, type SettingsStore } from './settings'
 import { acquireSingleInstance, focusMainWindow } from './single-instance'
 import { SOUND_FILE_EXTENSIONS, validateSoundFile } from './sound'
 import { applyLaunchOnStartup } from './startup'
+import { createAppIconPng } from './app-icon'
 import { createAppTray, type AppTray } from './tray'
 import { APP_USER_MODEL_ID, buildWindowOptions, isAllowedNavigation } from './window'
 import type { SyncScheduler } from './core/sync/scheduler'
@@ -117,7 +118,8 @@ function bringExistingWindowForward(): void {
 }
 
 function createMainWindow(): void {
-  const window = new BrowserWindow(buildWindowOptions(preloadPath))
+  const appIcon = nativeImage.createFromBuffer(createAppIconPng(256))
+  const window = new BrowserWindow(buildWindowOptions(preloadPath, appIcon))
   mainWindow = window
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -600,6 +602,7 @@ if (hasLock) {
   app.on('second-instance', bringExistingWindowForward)
 
   void app.whenReady().then(() => {
+    Menu.setApplicationMenu(null)
     database = openArchive()
     const services = buildServices(database)
     lifecycle = createAppLifecycle({

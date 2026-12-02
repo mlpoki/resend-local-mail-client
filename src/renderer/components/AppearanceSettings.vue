@@ -136,8 +136,9 @@ function onUpload(event: Event): void {
 <style scoped>
 .appearance {
   padding: 18px 20px;
+  border: 1px solid var(--md-hairline);
   border-radius: var(--md-radius-panel);
-  background: color-mix(in srgb, var(--md-surface-container-low) 80%, transparent);
+  background: var(--md-surface-container-low);
 }
 h3 { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 16px; font-weight: 650; }
 h3 .app-icon { color: var(--md-primary); }

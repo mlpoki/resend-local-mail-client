@@ -23,6 +23,14 @@ const paths = {
   upload: 'M12 16V3m-5 5 5-5 5 5 M4 15v6h16v-6',
   image: 'M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8h.01',
   palette: 'M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1-3.7 2 2 0 0 1 1-3.7h2c3 0 4-2.1 4-4.1C21 6 17 3 12 3z M7 11h.01 M10 7h.01 M15 7h.01',
+  trash: 'M3 6h18 M8 6V4h8v2 M6 6l1 14h10l1-14 M10 11v5 M14 11v5',
+  chevronDown: 'M6 9l6 6 6-6',
+  chevronRight: 'M9 6l6 6-6 6',
+  chevronLeft: 'M15 6l-6 6 6 6',
+  sidebar: 'M3 5h18v14H3z M9 5v14',
+  close: 'M6 6l12 12 M18 6L6 18',
+  atSign: 'M16 12a4 4 0 1 1-2-3.5 M16 8v5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-3.5 7.1',
+  key: 'M15 7a4 4 0 1 0 2.8 6.8L21 17v3h-3v-2h-2l-2.1-2.1A4 4 0 0 0 15 7z M15.5 10.5h.01',
 } as const
 </script>
 

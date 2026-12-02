@@ -411,14 +411,36 @@ async function main() {
       )
     }
 
-    const clicked = await app.cdp.evaluate(
-      `(() => {
-         const row = document.querySelector('[data-id="${id}"] .row-main');
-         if (!row) return false;
-         row.click();
-         return true;
-       })()`,
-    )
+    let clicked = false
+    for (let pageAttempt = 0; pageAttempt < 6; pageAttempt += 1) {
+      clicked = await app.cdp.evaluate(
+        `(() => {
+           const row = document.querySelector('[data-id="${id}"] .row-main');
+           if (!row) return false;
+           row.click();
+           return true;
+         })()`,
+      )
+      if (clicked === true) break
+
+      const nextFirstId = await app.cdp.evaluate(
+        `(() => {
+           const next = document.querySelector('[data-testid="mail-page-next"]');
+           if (!next || next.disabled) return null;
+           const firstId = document.querySelector('[data-id]')?.getAttribute('data-id') ?? '';
+           next.click();
+           return firstId;
+         })()`,
+      )
+      if (nextFirstId === null) break
+      await waitFor(
+        async () =>
+          app.cdp.evaluate(
+            `(document.querySelector('[data-id]')?.getAttribute('data-id') ?? '') !== ${JSON.stringify(nextFirstId)}`,
+          ),
+        { timeoutMs: 15_000, what: 'next page of mail list to render' },
+      )
+    }
     if (clicked !== true) {
       const visible = await app.cdp.evaluate(
         `[...document.querySelectorAll('[data-id]')].map((n) => n.getAttribute('data-id'))`,

@@ -406,8 +406,9 @@ async function markRead(): Promise<void> {
   gap: 6px 12px;
   margin: 16px 0 0;
   padding: 14px 16px;
+  border: 1px solid var(--md-hairline);
   border-radius: var(--md-radius-panel);
-  background: var(--md-bg-canvas);
+  background: var(--md-surface-container-low);
   font-size: 13px;
 }
 .meta dt { color: var(--md-text-muted); }
@@ -441,6 +442,7 @@ h3 { margin: 0; font-size: 15px; font-weight: 650; }
   flex-wrap: wrap;
   gap: 8px 12px;
   padding: 8px 12px;
+  border: 1px solid var(--md-hairline);
   border-radius: var(--md-radius-input);
   background: var(--md-surface-container-low);
 }
@@ -460,9 +462,21 @@ h3 { margin: 0; font-size: 15px; font-weight: 650; }
 .attachment-actions { display: flex; flex: none; gap: 4px; }
 .attachment-error { flex-basis: 100%; margin: 0; font-size: 12px; }
 
-.headers { padding: 12px 16px; border-radius: var(--md-radius-panel); background: var(--md-surface-container-low); }
+.headers {
+  padding: 12px 16px;
+  border: 1px solid var(--md-hairline);
+  border-radius: var(--md-radius-panel);
+  background: var(--md-surface-container-low);
+}
 .headers summary { color: var(--md-text-secondary); font-weight: 600; cursor: pointer; }
-.header-table { width: 100%; margin-top: 10px; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.header-table {
+  width: 100%;
+  margin-top: 10px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+  animation: m3-fade-in var(--md-motion-enter-duration) var(--md-motion-emphasized);
+}
 .header-table th, .header-table td { padding: 6px 8px 6px 0; border-top: 1px solid var(--md-hairline); overflow-wrap: anywhere; }
 .header-table th { width: 160px; text-align: left; vertical-align: top; color: var(--md-text-muted); font-weight: 500; }
 .header-table td { font-family: var(--font-mono); }
@@ -479,8 +493,10 @@ h3 { margin: 0; font-size: 15px; font-weight: 650; }
 .link-dialog {
   width: min(560px, 100%);
   padding: 24px;
+  border: 1px solid var(--md-glass-border, var(--md-hairline));
   border-radius: var(--md-radius-workspace);
-  background: var(--md-surface-container);
+  background: var(--md-popover-bg, var(--md-surface-container));
+  backdrop-filter: var(--md-glass-filter, none);
   box-shadow: 0 12px 36px rgb(0 0 0 / 20%);
 }
 .link-dialog h3 { font-size: 19px; }

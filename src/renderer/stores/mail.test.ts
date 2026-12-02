@@ -100,7 +100,7 @@ describe('loading a page', () => {
 
     await store.refresh()
 
-    expect(fake.list).toHaveBeenCalledWith({ folder: 'inbox' })
+    expect(fake.list).toHaveBeenCalledWith({ folder: 'inbox', limit: 20 })
     expect(store.rows.value).toHaveLength(1)
     expect(store.loaded.value).toBe(true)
   })
@@ -116,6 +116,7 @@ describe('loading a page', () => {
 
     expect(fake.list).toHaveBeenLastCalledWith({
       folder: 'inbox',
+      limit: 20,
       address: 'a@inbox.test',
       query: '发票',
     })
@@ -132,7 +133,7 @@ describe('loading a page', () => {
 
     // A whitespace filter sent as `address: ''` would fail the schema and surface as an
     // error for a field the user never filled in.
-    expect(fake.list).toHaveBeenLastCalledWith({ folder: 'inbox' })
+    expect(fake.list).toHaveBeenLastCalledWith({ folder: 'inbox', limit: 20 })
   })
 
   it('keeps the last good page when the read fails', async () => {
@@ -183,7 +184,7 @@ describe('paging', () => {
 
     await store.loadMore()
 
-    expect(fake.list).toHaveBeenLastCalledWith({ folder: 'inbox', cursor: 'cursor-1' })
+    expect(fake.list).toHaveBeenLastCalledWith({ folder: 'inbox', limit: 20, cursor: 'cursor-1' })
     expect(store.rows.value.map((r) => r.id)).toEqual(['m0', 'm1'])
     expect(store.hasMore.value).toBe(false)
   })
@@ -216,7 +217,7 @@ describe('paging', () => {
 
     // A cursor from the inbox view would be refused by the main process, so the store must
     // not carry it across — the second call names no cursor at all.
-    expect(fake.list).toHaveBeenLastCalledWith({ folder: 'starred' })
+    expect(fake.list).toHaveBeenLastCalledWith({ folder: 'starred', limit: 20 })
     expect(store.rows.value.map((r) => r.id)).toEqual(['m9'])
   })
 
@@ -554,7 +555,7 @@ describe('address chips', () => {
     store.setAddress(null)
     expect(store.address.value).toBeNull()
     await store.refresh()
-    expect(fake.list).toHaveBeenLastCalledWith({ folder: 'inbox' })
+    expect(fake.list).toHaveBeenLastCalledWith({ folder: 'inbox', limit: 20 })
   })
 
   it('re-reads the chips as part of a page refresh', async () => {
@@ -615,5 +616,114 @@ describe('reset', () => {
     expect(store.loaded.value).toBe(false)
     expect(store.query.value).toBe('')
     expect(store.folder.value).toBe('inbox')
+    expect(store.pageIndex.value).toBe(1)
+    expect(store.pageSize.value).toBe(20)
+  })
+})
+
+describe('cursor-stack pagination', () => {
+  it('navigates forward, backward, and back to first page using the cursor stack', async () => {
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true as const,
+        data: { rows: [row({ id: 'p1' })], nextCursor: 'c2', total: 45, unreadTotal: 10 },
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        data: { rows: [row({ id: 'p2' })], nextCursor: 'c3', total: 45, unreadTotal: 10 },
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        data: { rows: [row({ id: 'p3' })], nextCursor: null, total: 45, unreadTotal: 10 },
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        data: { rows: [row({ id: 'p2-again' })], nextCursor: 'c3', total: 45, unreadTotal: 10 },
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        data: { rows: [row({ id: 'p1-again' })], nextCursor: 'c2', total: 45, unreadTotal: 10 },
+      })
+    const fake = fakeApi({ list })
+    const { useMail } = await loadStore(fake.api)
+    const store = useMail()
+
+    await store.refresh()
+    expect(store.pageSize.value).toBe(20)
+    expect(store.pageIndex.value).toBe(1)
+    expect(store.pageCount.value).toBe(3)
+    expect(store.hasPrevPage.value).toBe(false)
+    expect(store.hasNextPage.value).toBe(true)
+
+    await store.nextPage()
+    expect(list).toHaveBeenLastCalledWith({ folder: 'inbox', limit: 20, cursor: 'c2' })
+    expect(store.pageIndex.value).toBe(2)
+    expect(store.rows.value.map((r) => r.id)).toEqual(['p2'])
+    expect(store.hasPrevPage.value).toBe(true)
+
+    await store.nextPage()
+    expect(list).toHaveBeenLastCalledWith({ folder: 'inbox', limit: 20, cursor: 'c3' })
+    expect(store.pageIndex.value).toBe(3)
+    expect(store.hasNextPage.value).toBe(false)
+
+    await store.prevPage()
+    expect(list).toHaveBeenLastCalledWith({ folder: 'inbox', limit: 20, cursor: 'c2' })
+    expect(store.pageIndex.value).toBe(2)
+    expect(store.rows.value.map((r) => r.id)).toEqual(['p2-again'])
+
+    await store.firstPage()
+    expect(list).toHaveBeenLastCalledWith({ folder: 'inbox', limit: 20 })
+    expect(store.pageIndex.value).toBe(1)
+    expect(store.rows.value.map((r) => r.id)).toEqual(['p1-again'])
+  })
+
+  it('persists pageSize, resets to page 1 on change, and clears stack on filter changes', async () => {
+    const storage = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storage.set(k, v)
+      },
+      removeItem: (k: string) => {
+        storage.delete(k)
+      },
+      clear: () => {
+        storage.clear()
+      },
+    })
+
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true as const,
+        data: { rows: [row({ id: 'p1' })], nextCursor: 'c2', total: 60, unreadTotal: 0 },
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        data: { rows: [row({ id: 'p2' })], nextCursor: 'c3', total: 60, unreadTotal: 0 },
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        data: { rows: [row({ id: 'p1-50' })], nextCursor: 'c50-2', total: 60, unreadTotal: 0 },
+      })
+    const fake = fakeApi({ list })
+    const { useMail } = await loadStore(fake.api)
+    const store = useMail()
+
+    await store.refresh()
+    await store.nextPage()
+    expect(store.pageIndex.value).toBe(2)
+
+    await store.setPageSize(50)
+    expect(store.pageSize.value).toBe(50)
+    expect(store.pageIndex.value).toBe(1)
+    expect(store.pageCount.value).toBe(2)
+    expect(storage.get('mailPageSize')).toBe('50')
+    expect(list).toHaveBeenLastCalledWith({ folder: 'inbox', limit: 50 })
+
+    store.setQuery('hello')
+    expect(store.pageIndex.value).toBe(1)
+    expect(store.hasPrevPage.value).toBe(false)
   })
 })

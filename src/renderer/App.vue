@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppIcon from './components/AppIcon.vue'
+import AppSidebar from './components/AppSidebar.vue'
 import CredentialBanner from './components/CredentialBanner.vue'
+import CredentialModal from './components/CredentialModal.vue'
 import InboxPane from './components/InboxPane.vue'
-import SyncStatus from './components/SyncStatus.vue'
 import Domains from './pages/Domains.vue'
 import Identities from './pages/Identities.vue'
 import MailDetail from './pages/MailDetail.vue'
@@ -12,6 +13,7 @@ import Outbound from './pages/Outbound.vue'
 import Compose from './pages/Compose.vue'
 import Settings from './pages/Settings.vue'
 import { RENDERER_EVENT_NAMES } from '../shared/settings'
+import type { MailFolder } from '../shared/schemas/mail'
 import type { AppNavigatePayload, AppPlaySoundPayload } from '../shared/schemas/settings'
 import type { OutboundEmail } from '../shared/schemas/outbound-types'
 import { useAppearance } from './stores/appearance'
@@ -22,21 +24,6 @@ import { useOutbound } from './stores/outbound'
 import { useSettings } from './stores/settings'
 import { useSync } from './stores/sync'
 
-/**
- * Application root.
- *
- * A11 owns both credential branches: no usable credential → onboarding; any later
- * launch → straight into the shell. The second branch is how "still configured
- * after a restart" is observed from the UI.
- *
- * The credential form is never a hard gate. The spec requires "未配置时主界面不
- * 阻塞", so the user can decline setup and work in the shell; the inbox then shows
- * a guide bar instead of pretending there is no mail.
- *
- * Two panes, one window: the inbox is the default view and the domain page is the
- * one the "no receiving channel" bar leads to. A full router would be a dependency
- * for two screens that never need history.
- */
 const credentials = useCredentials()
 const domains = useDomains()
 const mail = useMail()
@@ -47,6 +34,7 @@ const { resolvedTheme, toggleTheme } = useAppearance()
 
 /** Set when the user declines setup: they are in the shell, without a key. */
 const skippedSetup = ref(false)
+const credentialModalOpen = ref(false)
 const view = ref<'inbox' | 'outbound' | 'domains' | 'identities' | 'settings'>('inbox')
 
 type ComposeSession =
@@ -56,24 +44,54 @@ type ComposeSession =
 
 let composeSeq = 0
 const composeSession = ref<ComposeSession | null>(null)
-
-/**
- * The mail whose detail is open, or `null`.
- *
- * Kept apart from `view` because the two are different axes: `view` selects a top-level page and
- * stays `inbox` while a mail is open, so closing the detail returns to the folder the reader was
- * looking at rather than resetting their filter.
- */
 const openMailId = ref<string | null>(null)
-
-/**
- * Whether the window is focused.
- *
- * Owned here rather than inside each component so the sync bar's own refresh and any
- * future view share one answer. The main process has its own focus signal (it drives
- * the poll rate); this one only decides what the renderer bothers to read.
- */
 const windowFocused = ref(true)
+
+const searchDraft = ref(mail.query.value)
+const SEARCH_DEBOUNCE_MS = 250
+let searchDebounce: ReturnType<typeof setTimeout> | null = null
+
+function applySearchQuery(): void {
+  if (searchDebounce !== null) clearTimeout(searchDebounce)
+  searchDebounce = setTimeout(() => {
+    searchDebounce = null
+    if (mail.query.value === searchDraft.value.trim()) return
+    mail.setQuery(searchDraft.value)
+    void mail.refresh()
+  }, SEARCH_DEBOUNCE_MS)
+}
+
+watch(
+  () => mail.query.value,
+  (applied) => {
+    if (applied !== searchDraft.value.trim()) searchDraft.value = applied
+  },
+)
+
+const showingMailList = computed(
+  () => view.value === 'inbox' && openMailId.value === null && composeSession.value === null,
+)
+
+const topbarTitle = computed(() => {
+  if (composeSession.value !== null) {
+    if (composeSession.value.mode === 'reply') return '回复邮件'
+    if (composeSession.value.mode === 'draft') return '编辑草稿'
+    return '撰写新邮件'
+  }
+  if (view.value === 'inbox' && openMailId.value !== null) return '邮件详情'
+  switch (view.value) {
+    case 'outbound':
+      return '已发送'
+    case 'domains':
+      return '域名'
+    case 'identities':
+      return '发件身份'
+    case 'settings':
+      return '设置'
+    default:
+      return '收件箱'
+  }
+})
 
 function onFocus(): void {
   windowFocused.value = true
@@ -117,6 +135,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (searchDebounce !== null) clearTimeout(searchDebounce)
   window.removeEventListener('focus', onFocus)
   window.removeEventListener('blur', onBlur)
   window.removeEventListener(RENDERER_EVENT_NAMES.navigate, onAppNavigate)
@@ -127,18 +146,6 @@ const showOnboarding = computed(
   () => !credentials.loading.value && !credentials.configured.value && !skippedSetup.value,
 )
 
-/**
- * Loads the domain list as soon as there is a key to load it with.
- *
- * Without this the inbox's "no receiving channel" bar could never fire: the list
- * was only ever fetched when the user opened the domain page, so a normal launch
- * had `hasReceivingChannel === null` (unknown) and showed nothing. A-11 requires
- * that bar to appear when there is no channel, so the list has to be read on
- * startup, and again after a key is added.
- *
- * `immediate` covers the already-configured launch; the watcher covers onboarding
- * completing in this same session.
- */
 watch(
   () => credentials.configured.value,
   (configured) => {
@@ -155,8 +162,20 @@ function onSkip(): void {
   skippedSetup.value = true
 }
 
-/** Re-opens the only credential surface this task builds. */
 function openCredentialSetup(): void {
+  if (credentials.configured.value) {
+    credentialModalOpen.value = true
+    return
+  }
+  skippedSetup.value = false
+}
+
+function onCredentialSaved(): void {
+  credentialModalOpen.value = false
+}
+
+function onCredentialCleared(): void {
+  credentialModalOpen.value = false
   skippedSetup.value = false
 }
 
@@ -166,26 +185,22 @@ function openInbox(): void {
   view.value = 'inbox'
 }
 
-/**
- * Switches to the domain page.
- *
- * The page refreshes itself on mount (`Domains.vue`), so doing it here as well
- * would fire two requests for one navigation. Startup is covered separately by the
- * watcher above.
- */
+function selectMailFolder(folder: MailFolder): void {
+  const switchedFolder = mail.folder.value !== folder
+  composeSession.value = null
+  openMailId.value = null
+  view.value = 'inbox'
+  if (switchedFolder) {
+    mail.setFolder(folder)
+    void mail.refresh()
+  }
+}
+
 function openDomains(): void {
   composeSession.value = null
   view.value = 'domains'
 }
 
-/**
- * Switches to the identity page.
- *
- * No refresh here for the same reason `openDomains` has none: `Identities.vue`
- * refreshes on mount, and doing both would fire two requests for one navigation.
- * The page also reads the shared domain store, which the startup watcher and the
- * domain page already keep current.
- */
 function openIdentities(): void {
   composeSession.value = null
   view.value = 'identities'
@@ -227,22 +242,10 @@ function onComposeSent(): void {
   view.value = 'outbound'
 }
 
-/**
- * Opens one mail.
- *
- * The detail replaces the inbox in the single content slot rather than stacking beside it: the
- * window is 1280px wide at its largest, and a side-by-side pane would leave the mail body about
- * 500px — narrower than most newsletters' own layout. §5.2 also puts the raw-header panel and the
- * attachment list on this page, both of which want the full width.
- *
- * The id is kept in `openMailId` rather than the route, for the same reason the two views are not
- * a router: there is no history to preserve, and "close" is one assignment.
- */
 function onOpenMail(payload: { id: string }): void {
   openMailId.value = payload.id
 }
 
-/** Back to the list. The list re-reads itself on mount, so no manual refresh here. */
 function closeMail(): void {
   openMailId.value = null
 }
@@ -259,172 +262,185 @@ function leaveView(_element: Element, done: () => void): void {
   <Onboarding v-else-if="showOnboarding" @configured="onConfigured" @skip="onSkip" />
 
   <main v-else class="shell">
-    <header class="masthead">
-      <div class="brand">
-        <span class="brand-mark"><AppIcon name="mail" /></span>
-        <span>Resend Local Mail</span>
-      </div>
-      <nav class="view-switch" aria-label="视图">
-        <button
-          type="button"
-          class="tab"
-          :data-active="view === 'inbox' && composeSession === null"
-          data-testid="tab-inbox"
-          @click="openInbox"
-        >
-          <AppIcon name="inbox" />
-          收件箱
-        </button>
-        <button
-          type="button"
-          class="tab"
-          :data-active="view === 'outbound' && composeSession === null"
-          data-testid="tab-outbound"
-          @click="openOutbound"
-        >
-          <AppIcon name="send" />
-          已发送
-        </button>
-        <button
-          type="button"
-          class="tab"
-          :data-active="view === 'domains' && composeSession === null"
-          data-testid="tab-domains"
-          @click="openDomains"
-        >
-          <AppIcon name="globe" />
-          域名
-        </button>
-        <button
-          type="button"
-          class="tab"
-          :data-active="view === 'identities' && composeSession === null"
-          data-testid="tab-identities"
-          @click="openIdentities"
-        >
-          <AppIcon name="identity" />
-          发件身份
-        </button>
-        <button
-          type="button"
-          class="tab"
-          :data-active="view === 'settings' && composeSession === null"
-          data-testid="tab-settings"
-          @click="openSettings"
-        >
-          <AppIcon name="settings" />
-          设置
-        </button>
-      </nav>
-      <div class="masthead-actions">
-        <span class="status" :data-configured="credentials.configured.value">
-          <span class="status-dot" aria-hidden="true"></span>
-          {{ credentials.configured.value ? '凭据已配置' : '凭据未配置' }}
-        </span>
-        <button
-          type="button"
-          class="theme-toggle m3-button m3-button--text"
-          data-testid="theme-toggle"
-          :aria-label="resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
-          :title="resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
-          @click="toggleTheme"
-        >
-          <AppIcon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" />
-        </button>
-        <button
-          type="button"
-          class="compose-btn m3-button"
-          data-testid="btn-compose"
-          @click="openNewCompose"
-        >
-          <AppIcon name="edit" />
-          写信
-        </button>
-      </div>
-    </header>
+    <AppSidebar
+      :view="view"
+      :compose-active="composeSession !== null"
+      :window-focused="windowFocused"
+      @compose="openNewCompose"
+      @select-inbox="openInbox"
+      @select-folder="selectMailFolder"
+      @select-outbound="openOutbound"
+      @select-domains="openDomains"
+      @select-identities="openIdentities"
+      @select-settings="openSettings"
+      @open-credentials="openCredentialSetup"
+    />
 
-    <div class="shell-content">
-      <!-- Runtime invalidation: the Key was accepted once but is no longer usable. -->
-      <CredentialBanner />
+    <div class="shell-main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div v-if="showingMailList" class="topbar-search">
+            <AppIcon name="search" />
+            <input
+              v-model="searchDraft"
+              type="search"
+              class="topbar-search-input m3-input"
+              placeholder="搜索主题与正文"
+              aria-label="搜索主题与正文"
+              data-testid="mail-search"
+              @input="applySearchQuery"
+            />
+          </div>
+          <div v-else class="topbar-title-bar">
+            <button
+              v-if="composeSession !== null"
+              type="button"
+              class="topbar-back m3-button m3-button--text"
+              @click="closeCompose"
+            >
+              <AppIcon name="back" />
+              返回
+            </button>
+            <button
+              v-else-if="view === 'inbox' && openMailId !== null"
+              type="button"
+              class="topbar-back m3-button m3-button--text"
+              @click="closeMail"
+            >
+              <AppIcon name="back" />
+              返回列表
+            </button>
+            <span class="topbar-title">{{ topbarTitle }}</span>
+          </div>
+        </div>
 
-      <!-- Global custom-sound fallback notice when the user is not on the Settings tab. -->
-      <div
-        v-if="settings.soundFallbackNotice.value !== null && view !== 'settings'"
-        class="sound-fallback-banner m3-fade-in"
-        role="status"
-        data-testid="global-sound-fallback-notice"
-      >
-        <span>{{ settings.soundFallbackNotice.value }}</span>
-        <div class="sound-fallback-actions">
-          <button type="button" class="m3-button m3-button--text" @click="openSettings">前往设置</button>
+        <div class="topbar-actions">
           <button
             type="button"
-            class="m3-button m3-button--text"
-            @click="settings.dismissSoundFallbackNotice()"
+            class="status"
+            :data-configured="credentials.configured.value"
+            :title="credentials.configured.value ? '点击管理或更换 API Key' : '点击配置 API Key'"
+            @click="openCredentialSetup"
           >
-            关闭
+            <span class="status-dot" aria-hidden="true"></span>
+            {{ credentials.configured.value ? '凭据已配置' : '凭据未配置' }}
+          </button>
+          <button
+            type="button"
+            class="theme-toggle m3-button m3-button--text"
+            data-testid="theme-toggle"
+            :aria-label="resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
+            :title="resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
+            @click="toggleTheme"
+          >
+            <AppIcon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" />
           </button>
         </div>
+      </header>
+
+      <div class="shell-scroll">
+        <div class="shell-content">
+          <CredentialBanner />
+
+          <div
+            v-if="settings.soundFallbackNotice.value !== null && view !== 'settings'"
+            class="sound-fallback-banner m3-fade-in"
+            role="status"
+            data-testid="global-sound-fallback-notice"
+          >
+            <span>{{ settings.soundFallbackNotice.value }}</span>
+            <div class="sound-fallback-actions">
+              <button type="button" class="m3-button m3-button--text" @click="openSettings">前往设置</button>
+              <button
+                type="button"
+                class="m3-button m3-button--text"
+                @click="settings.dismissSoundFallbackNotice()"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+
+          <SyncStatus
+            mode="alert"
+            :visible="windowFocused"
+            @open-domains="openDomains"
+            @open-credentials="openCredentialSetup"
+          />
+
+          <Transition name="m3-page" mode="out-in" @leave="leaveView">
+            <Compose
+              v-if="composeSession !== null"
+              :key="`compose-${composeSession.key}`"
+              class="m3-workspace"
+              :reply-email-id="composeSession.mode === 'reply' ? composeSession.emailId : null"
+              :initial-draft="composeSession.mode === 'draft' ? composeSession.draft : null"
+              @close="closeCompose"
+              @sent="onComposeSent"
+              @open-domains="openDomains"
+            />
+
+            <MailDetail
+              v-else-if="view === 'inbox' && openMailId !== null"
+              :key="`detail-${openMailId}`"
+              class="m3-workspace"
+              :mail-id="openMailId"
+              @close="closeMail"
+              @reply="openReplyCompose"
+            />
+
+            <InboxPane
+              v-else-if="view === 'inbox'"
+              key="view-inbox"
+              class="m3-workspace"
+              :configured="credentials.configured.value"
+              :receiving="domains.hasReceivingChannel.value"
+              :sync-state="sync.report.value?.state ?? null"
+              :mail-count="sync.report.value?.mailCount ?? null"
+              @configure="openCredentialSetup"
+              @open-domains="openDomains"
+              @open="onOpenMail"
+            />
+
+            <Outbound
+              v-else-if="view === 'outbound'"
+              key="view-outbound"
+              class="m3-workspace"
+              @open-draft="openDraftCompose"
+            />
+
+            <Identities
+              v-else-if="view === 'identities'"
+              key="view-identities"
+              class="m3-workspace"
+              @configure-credentials="openCredentialSetup"
+              @open-domains="openDomains"
+            />
+
+            <Settings
+              v-else-if="view === 'settings'"
+              key="view-settings"
+              class="m3-workspace"
+              @configure-credentials="openCredentialSetup"
+            />
+
+            <Domains
+              v-else
+              key="view-domains"
+              class="m3-workspace"
+              @configure-credentials="openCredentialSetup"
+            />
+          </Transition>
+        </div>
       </div>
-
-      <!-- Sync state: four distinguishable outcomes plus the offline / 429 lines. -->
-      <SyncStatus
-        :visible="windowFocused"
-        @open-domains="openDomains"
-        @open-credentials="openCredentialSetup"
-      />
-
-      <!--
-        One content slot, three states. The detail takes the slot rather than opening beside the
-        list: see `onOpenMail` above for why, and `openMailId` for why it is not part of `view`.
-      -->
-      <Transition name="m3-view" mode="out-in" @leave="leaveView">
-        <Compose
-          v-if="composeSession !== null"
-          :key="composeSession.key"
-          class="m3-workspace"
-          :reply-email-id="composeSession.mode === 'reply' ? composeSession.emailId : null"
-          :initial-draft="composeSession.mode === 'draft' ? composeSession.draft : null"
-          @close="closeCompose"
-          @sent="onComposeSent"
-          @open-domains="openDomains"
-        />
-
-        <MailDetail
-          v-else-if="view === 'inbox' && openMailId !== null"
-          :key="openMailId"
-          class="m3-workspace"
-          :mail-id="openMailId"
-          @close="closeMail"
-          @reply="openReplyCompose"
-        />
-
-        <InboxPane
-          v-else-if="view === 'inbox'"
-          class="m3-workspace"
-          :configured="credentials.configured.value"
-          :receiving="domains.hasReceivingChannel.value"
-          :sync-state="sync.report.value?.state ?? null"
-          :mail-count="sync.report.value?.mailCount ?? null"
-          @configure="openCredentialSetup"
-          @open-domains="openDomains"
-          @open="onOpenMail"
-        />
-
-        <Outbound v-else-if="view === 'outbound'" class="m3-workspace" @open-draft="openDraftCompose" />
-
-        <Identities
-          v-else-if="view === 'identities'"
-          class="m3-workspace"
-          @configure-credentials="openCredentialSetup"
-          @open-domains="openDomains"
-        />
-
-        <Settings v-else-if="view === 'settings'" class="m3-workspace" @configure-credentials="openCredentialSetup" />
-
-        <Domains v-else class="m3-workspace" @configure-credentials="openCredentialSetup" />
-      </Transition>
     </div>
+
+    <CredentialModal
+      :open="credentialModalOpen"
+      @close="credentialModalOpen = false"
+      @saved="onCredentialSaved"
+      @cleared="onCredentialCleared"
+    />
   </main>
 </template>
 
@@ -436,80 +452,131 @@ function leaveView(_element: Element, done: () => void): void {
   color: var(--md-text-secondary);
 }
 
-.masthead {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
+.shell {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.shell-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.topbar {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 16px;
-  height: 60px;
-  padding: 0 clamp(20px, 3vw, 44px);
-  background: var(--md-topbar);
+  flex: none;
+  min-height: 58px;
+  padding: 10px clamp(16px, 2.5vw, 28px) 8px;
+  background: var(--md-toolbar-bg);
+}
+
+.topbar-left {
+  flex: 1;
+  min-width: 0;
+  max-width: 520px;
+}
+
+.topbar-search {
+  position: relative;
+}
+
+.topbar-search .app-icon {
+  position: absolute;
+  inset-inline-start: 14px;
+  top: 50%;
+  width: 17px;
+  height: 17px;
+  transform: translateY(-50%);
+  color: var(--md-text-muted);
+  pointer-events: none;
+}
+
+.topbar-search-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 14px 7px 40px;
+  border: 1px solid var(--md-hairline);
+  border-radius: var(--md-radius-pill);
+  background: var(--md-search);
   backdrop-filter: var(--md-glass-filter, none);
 }
 
-.brand, .masthead-actions, .view-switch { display: flex; align-items: center; }
-.brand { gap: 10px; font-size: 17px; font-weight: 650; white-space: nowrap; }
-.brand-mark {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--md-radius-input);
-  background: var(--md-primary);
-  color: var(--md-on-primary);
-}
-
-.masthead-actions { justify-self: end; gap: 8px; white-space: nowrap; }
-
-.view-switch { gap: 3px; white-space: nowrap; }
-.tab {
-  display: inline-flex;
+.topbar-title-bar {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 38px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: var(--md-radius-pill);
-  background: transparent;
-  color: var(--md-text-secondary);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
+  gap: 8px;
 }
 
-.tab .app-icon { width: 17px; height: 17px; }
-.tab:hover { background: var(--md-surface-container); }
-.tab:active { background: var(--md-surface-container-high); }
-.tab[data-active='true'] {
-  background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
+.topbar-back {
+  min-height: 32px;
+  padding: 4px 10px;
+}
+
+.topbar-title {
+  color: var(--md-text-secondary);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  white-space: nowrap;
 }
 
 .status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  min-height: 32px;
+  padding: 4px 11px;
+  border: 1px solid var(--md-hairline);
   border-radius: var(--md-radius-pill);
   background: var(--md-neutral-bg);
   color: var(--md-neutral-text);
   font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
-.status[data-configured='true'] { background: var(--md-success-bg); color: var(--md-success-text); }
-.status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.theme-toggle { width: 38px; min-height: 38px; padding: 0; color: var(--md-text-secondary); }
-.compose-btn {
-  min-height: 42px;
-  border-radius: var(--md-radius-panel);
-  background: var(--md-primary-container);
-  color: var(--md-on-primary-container);
+.status[data-configured='true'] {
+  background: color-mix(in srgb, var(--md-success-bg) 82%, transparent);
+  color: var(--md-success-text);
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.theme-toggle {
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+  color: var(--md-text-secondary);
+}
+
+.shell-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px clamp(16px, 2.5vw, 28px) 28px;
 }
 
 .shell-content {
-  max-width: calc(var(--md-canvas-layout) + 48px);
+  max-width: var(--md-canvas-layout);
   margin: 0 auto;
-  padding: 20px 24px 36px;
 }
 
 .sound-fallback-banner {
@@ -524,13 +591,13 @@ function leaveView(_element: Element, done: () => void): void {
   color: var(--md-warning-text);
 }
 
-.sound-fallback-actions { display: flex; gap: 4px; flex: none; }
-.sound-fallback-actions button { color: inherit; }
+.sound-fallback-actions {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
 
-@media (max-width: 830px) {
-  .masthead { grid-template-columns: auto 1fr auto; gap: 8px; padding-inline: 12px; }
-  .view-switch { justify-content: center; }
-  .tab { padding-inline: 8px; }
-  .tab .app-icon, .brand > span:last-child { display: none; }
+.sound-fallback-actions button {
+  color: inherit;
 }
 </style>

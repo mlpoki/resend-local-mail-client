@@ -264,6 +264,7 @@ async function onSoundChange(event: Event): Promise<void> {
 .card {
   margin-top: 14px;
   padding: 18px 20px;
+  border: 1px solid var(--md-hairline);
   border-radius: var(--md-radius-panel);
   background: var(--md-surface-container-low);
 }

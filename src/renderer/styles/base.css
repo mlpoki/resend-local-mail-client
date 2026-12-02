@@ -1,13 +1,26 @@
 * { box-sizing: border-box; }
 
 html {
+  height: 100%;
   background: var(--md-bg-canvas);
   color: var(--md-text-primary);
   font: 14px / 1.55 var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 
-body { margin: 0; }
+body {
+  height: 100%;
+  margin: 0;
+}
+
+#app {
+  min-height: 100%;
+  height: 100%;
+}
+
+:root[data-background]:not([data-background='none']) body {
+  background: transparent;
+}
 
 body::before {
   position: fixed;
@@ -60,7 +73,7 @@ button, .m3-button {
 .m3-input {
   min-width: 0;
   padding: 10px 12px;
-  border: 0;
+  border: 1px solid var(--md-hairline);
   border-radius: var(--md-radius-input);
   background: var(--md-surface-container-low);
 }
@@ -80,7 +93,12 @@ button, .m3-button {
 .m3-page-head h2 { margin: 0; font-size: 24px; line-height: 1.25; font-weight: 650; }
 .m3-page-head p { margin: 5px 0 0; color: var(--md-text-secondary); }
 
-.m3-management .create { padding: 16px; border-radius: var(--md-radius-panel); background: var(--md-surface-container); }
+.m3-management .create {
+  padding: 16px;
+  border: 1px solid var(--md-hairline);
+  border-radius: var(--md-radius-panel);
+  background: var(--md-surface-container-low);
+}
 .m3-management .field { display: block; margin-bottom: 6px; color: var(--md-text-secondary); font-weight: 650; }
 .m3-management .list { margin: 18px 0 0; padding: 0; list-style: none; }
 .m3-management .row { padding: 14px 4px; border-top: 1px solid var(--md-hairline); }

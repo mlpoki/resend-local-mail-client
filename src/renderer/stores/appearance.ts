@@ -17,7 +17,7 @@ export const backgroundPresets = [
 ] as const
 
 export const appearanceRanges = {
-  opacity: { min: 65, max: 96, initial: 82 },
+  opacity: { min: 20, max: 96, initial: 68 },
   blur: { min: 0, max: 32, initial: 20 },
 } as const
 

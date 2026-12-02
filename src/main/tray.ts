@@ -1,3 +1,5 @@
+import { APP_TRAY_ICON_DATA_URL } from './app-icon'
+
 /**
  * System tray integration (D-05).
  *
@@ -5,9 +7,8 @@
  * invokes `openPath(userDataDir)` directly instead of crossing IPC (`docs/v1-implementation-spec.md` D-05).
  */
 
-/** Minimal valid 16x16 PNG (solid #4C7CE0) encoded as a data URL so no external asset path is needed. */
-export const TRAY_ICON_DATA_URL =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR4nGPwqXnwnxLMMGrAqAGjBgwXAwBOTqcfxYNLbAAAAABJRU5ErkJggg=='
+/** 32x32 PNG data URL matching the unified Resend Local Mail blue envelope Logo. */
+export const TRAY_ICON_DATA_URL = APP_TRAY_ICON_DATA_URL
 
 export type TrayMenuItem =
   | { label: string; click: () => void }

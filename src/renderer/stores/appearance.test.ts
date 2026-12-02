@@ -50,3 +50,29 @@ it('shows no background when a saved local image cannot be read', async () => {
     localStorage.clear()
   }
 })
+
+it('allows surface opacity down to 20% and defaults to 68%', async () => {
+  vi.resetModules()
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn() }))
+
+  try {
+    const { appearanceRanges, useAppearance } = await import('./appearance')
+    const appearance = useAppearance()
+
+    expect(appearanceRanges.opacity).toEqual({ min: 20, max: 96, initial: 68 })
+    expect(appearance.surfaceOpacity.value).toBe(68)
+
+    appearance.setSurfaceOpacity(20)
+    expect(appearance.surfaceOpacity.value).toBe(20)
+    expect(document.documentElement.style.getPropertyValue('--md-surface-alpha')).toBe('0.2')
+
+    appearance.setSurfaceOpacity(5)
+    expect(appearance.surfaceOpacity.value).toBe(20)
+
+    appearance.setSurfaceOpacity(120)
+    expect(appearance.surfaceOpacity.value).toBe(96)
+  } finally {
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  }
+})
