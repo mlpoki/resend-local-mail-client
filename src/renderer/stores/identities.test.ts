@@ -43,6 +43,7 @@ interface FakeApi {
   create: ReturnType<typeof vi.fn>
   update: ReturnType<typeof vi.fn>
   setDefault: ReturnType<typeof vi.fn>
+  delete: ReturnType<typeof vi.fn>
 }
 
 function fakeApi(): FakeApi {
@@ -50,10 +51,11 @@ function fakeApi(): FakeApi {
   const create = vi.fn(async () => ({ ok: true as const, data: identity() }))
   const update = vi.fn(async () => ({ ok: true as const, data: identity() }))
   const setDefault = vi.fn(async () => ({ ok: true as const, data: [identity()] }))
+  const remove = vi.fn(async () => ({ ok: true as const, data: [] }))
   const api = {
-    identity: { list, create, update, setDefault },
+    identity: { list, create, update, setDefault, delete: remove },
   } as unknown as Api
-  return { api, list, create, update, setDefault }
+  return { api, list, create, update, setDefault, delete: remove }
 }
 
 async function loadStore(api: Api | undefined) {
@@ -362,5 +364,54 @@ describe('renderer identity store · setDefault', () => {
 
     expect(outcome.ok).toBe(false)
     expect(state.identities.value[0]?.isDefault).toBe(true)
+  })
+})
+
+describe('renderer identity store · remove', () => {
+  it('replaces the list with the server response on delete', async () => {
+    const fake = fakeApi()
+    fake.list.mockResolvedValue({
+      ok: true as const,
+      data: [
+        identity({ id: 'a', emailAddress: 'a@example.com', isDefault: true }),
+        identity({ id: 'b', emailAddress: 'b@example.com' }),
+      ],
+    })
+    fake.delete.mockResolvedValue({
+      ok: true as const,
+      data: [identity({ id: 'b', emailAddress: 'b@example.com' })],
+    })
+    const { useIdentities } = await loadStore(fake.api)
+
+    const state = useIdentities()
+    await state.refresh()
+    const outcome = await state.remove('a')
+
+    expect(outcome.ok).toBe(true)
+    expect(fake.delete).toHaveBeenCalledWith({ id: 'a' })
+    expect(state.identities.value.map((row) => row.id)).toEqual(['b'])
+    expect(state.deletingId.value).toBeNull()
+  })
+
+  it('keeps the list and surfaces error when delete fails', async () => {
+    const fake = fakeApi()
+    fake.list.mockResolvedValue({
+      ok: true as const,
+      data: [identity({ id: 'a', emailAddress: 'a@example.com' })],
+    })
+    fake.delete.mockResolvedValue({
+      ok: false as const,
+      error: { code: 'INVALID_ARGUMENT', message: '不在列表里' },
+    })
+    const { useIdentities } = await loadStore(fake.api)
+
+    const state = useIdentities()
+    await state.refresh()
+    const outcome = await state.remove('a')
+
+    expect(outcome.ok).toBe(false)
+    expect(state.identities.value.map((row) => row.id)).toEqual(['a'])
+    expect(state.error.value?.message).toBe('不在列表里')
+    expect(state.deletingId.value).toBeNull()
   })
 })

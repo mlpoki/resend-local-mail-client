@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
+import ThemeSelect from './ThemeSelect.vue'
 import {
   isTypingTarget,
   isUnread,
@@ -9,6 +10,7 @@ import {
   senderLabel,
   syncBadge,
 } from './mail-list-format'
+import { copyText, openContextMenu } from '../stores/context-menu'
 import { MAIL_PAGE_SIZES, useMail, type MailPageSize, type MailRow } from '../stores/mail'
 import { useSync } from '../stores/sync'
 
@@ -17,9 +19,17 @@ const sync = useSync()
 
 const emit = defineEmits<{
   (event: 'open', payload: { id: string }): void
+  (event: 'reply', payload: { id: string }): void
 }>()
 
 const listContainerRef = ref<HTMLElement | null>(null)
+const showBackToTop = ref(false)
+let scrollerEl: HTMLElement | null = null
+
+const pageSizeOptions = MAIL_PAGE_SIZES.map((size) => ({
+  value: size,
+  label: `${size} 封`,
+}))
 
 onMounted(() => {
   void store.refresh()
@@ -80,11 +90,6 @@ async function toggleArchive(row: MailRow, event: Event): Promise<void> {
 }
 
 const showingEmpty = computed(() => store.loaded.value && store.rows.value.length === 0)
-const unreadOnScreen = computed(() => store.rows.value.filter((row) => !row.isRead).length)
-
-async function markPageRead(): Promise<void> {
-  await store.markPageRead()
-}
 
 const rangeStart = computed(() => {
   if (store.total.value === 0 || store.rows.value.length === 0) return 0
@@ -96,32 +101,106 @@ const rangeEnd = computed(() => {
   return rangeStart.value + store.rows.value.length - 1
 })
 
+function updateBackToTop(): void {
+  if (scrollerEl === null) {
+    showBackToTop.value = false
+    return
+  }
+  const maxScroll = scrollerEl.scrollHeight - scrollerEl.clientHeight
+  showBackToTop.value = maxScroll > 0 && scrollerEl.scrollTop / maxScroll >= 0.3
+}
+
 function scrollListTop(): void {
-  const scroller = listContainerRef.value?.closest('.shell-scroll')
+  const scroller = scrollerEl ?? listContainerRef.value?.closest('.shell-scroll')
   if (scroller instanceof HTMLElement) {
     scroller.scrollTo({ top: 0, behavior: 'smooth' })
   }
 }
 
+onMounted(() => {
+  const found = listContainerRef.value?.closest('.shell-scroll')
+  if (found instanceof HTMLElement) {
+    scrollerEl = found
+    scrollerEl.addEventListener('scroll', updateBackToTop, { passive: true })
+  }
+  window.addEventListener('resize', updateBackToTop)
+  void nextTick(updateBackToTop)
+})
+
+onBeforeUnmount(() => {
+  scrollerEl?.removeEventListener('scroll', updateBackToTop)
+  scrollerEl = null
+  window.removeEventListener('resize', updateBackToTop)
+})
+
+watch(
+  () => [store.rows.value.length, store.pageSize.value, store.pageIndex.value],
+  () => {
+    void nextTick(updateBackToTop)
+  },
+)
+
 async function goFirstPage(): Promise<void> {
   await store.firstPage()
-  scrollListTop()
 }
 
 async function goPrevPage(): Promise<void> {
   await store.prevPage()
-  scrollListTop()
 }
 
 async function goNextPage(): Promise<void> {
   await store.nextPage()
-  scrollListTop()
 }
 
-async function onPageSizeChange(event: Event): Promise<void> {
-  const value = Number((event.target as HTMLSelectElement).value) as MailPageSize
-  await store.setPageSize(value)
-  scrollListTop()
+async function onPageSizeChange(value: string | number): Promise<void> {
+  await store.setPageSize(Number(value) as MailPageSize)
+}
+
+function openRowMenu(row: MailRow, event: MouseEvent): void {
+  openContextMenu(event, [
+    {
+      label: '打开邮件',
+      icon: 'mailOpen',
+      action: () => open(row),
+    },
+    {
+      label: row.isRead ? '标为未读' : '标为已读',
+      icon: 'check',
+      action: () => store.setRead(row.id, !row.isRead),
+    },
+    {
+      label: row.isStarred ? '取消星标' : '加上星标',
+      icon: 'star',
+      action: () => store.setStarred(row.id, !row.isStarred),
+    },
+    {
+      label: row.isArchived ? '移回收件箱' : '归档',
+      icon: 'archive',
+      action: () => store.setArchived(row.id, !row.isArchived),
+    },
+    {
+      label: '回复此邮件',
+      icon: 'reply',
+      action: () => emit('reply', { id: row.id }),
+    },
+    { type: 'divider' },
+    {
+      label: '复制',
+      icon: 'copy',
+      children: [
+        {
+          label: '复制发件人地址',
+          icon: 'copy',
+          action: () => copyText(row.from, '已复制发件人地址'),
+        },
+        {
+          label: '复制邮件主题',
+          icon: 'copy',
+          action: () => copyText(row.subject || '（无主题）', '已复制邮件主题'),
+        },
+      ],
+    },
+  ])
 }
 
 const focusedIndex = ref<number | null>(null)
@@ -184,22 +263,7 @@ function onRowFocus(index: number): void {
 </script>
 
 <template>
-  <section ref="listContainerRef" class="list-pane" aria-labelledby="mail-list-title">
-    <header class="head">
-      <h3 id="mail-list-title" class="list-subtitle">邮件列表</h3>
-      <span class="head-actions">
-        <button
-          v-if="unreadOnScreen > 0"
-          type="button"
-          class="m3-button m3-button--text"
-          data-testid="mail-mark-page-read"
-          @click="markPageRead"
-        >
-          把本页 {{ unreadOnScreen }} 封标为已读
-        </button>
-      </span>
-    </header>
-
+  <section ref="listContainerRef" class="list-pane" aria-label="邮件列表">
     <p v-if="store.actionError.value !== null" class="action-error m3-fade-in" role="alert" data-testid="mail-action-error">
       {{ store.actionError.value }}
     </p>
@@ -225,6 +289,7 @@ function onRowFocus(index: number): void {
         :data-focused="focusedIndex === index"
         :data-row-index="index"
         data-testid="mail-row"
+        @contextmenu.prevent="openRowMenu(row, $event)"
       >
         <button type="button" class="row-main" @click="open(row)" @focus="onRowFocus(index)">
           <span class="row-from" :class="{ 'm3-mono': senderLabel(row.from).includes('@') }">{{ senderLabel(row.from) }}</span>
@@ -289,19 +354,18 @@ function onRowFocus(index: number): void {
       </div>
 
       <div class="pagination-controls">
-        <label class="page-size-label">
+        <div class="page-size-label">
           <span>每页</span>
-          <select
-            class="page-size-select"
-            data-testid="mail-page-size"
+          <ThemeSelect
+            size="sm"
+            test-id="mail-page-size"
             aria-label="每页显示封数"
-            :value="store.pageSize.value"
+            :model-value="store.pageSize.value"
+            :options="pageSizeOptions"
             :disabled="store.loading.value"
             @change="onPageSizeChange"
-          >
-            <option v-for="size in MAIL_PAGE_SIZES" :key="size" :value="size">{{ size }} 封</option>
-          </select>
-        </label>
+          />
+        </div>
 
         <div class="page-buttons">
           <button
@@ -337,30 +401,26 @@ function onRowFocus(index: number): void {
         </div>
       </div>
     </footer>
+
+    <Teleport to="body">
+      <Transition name="m3-popover">
+        <button
+          v-if="showBackToTop"
+          type="button"
+          class="back-to-top"
+          data-testid="mail-back-to-top"
+          aria-label="回到顶部"
+          title="回到顶部"
+          @click="scrollListTop"
+        >
+          <AppIcon name="arrowUp" />
+        </button>
+      </Transition>
+    </Teleport>
   </section>
 </template>
 
 <style scoped>
-.head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 32px;
-}
-
-.list-subtitle {
-  margin: 0;
-  color: var(--md-text-muted);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
 
 .unread-count {
   color: var(--md-primary);
@@ -386,7 +446,7 @@ function onRowFocus(index: number): void {
 
 .rows {
   list-style: none;
-  margin: 8px 0 0;
+  margin: 0;
   padding: 0;
 }
 
@@ -426,10 +486,11 @@ function onRowFocus(index: number): void {
     'from subject'
     'from snippet';
   align-items: center;
-  gap: 2px 12px;
-  padding: 10px 6px 10px 19px;
+  gap: 1px 12px;
+  padding: 5px 6px 5px 19px;
   border: 0;
   background: transparent;
+  line-height: 1.35;
   text-align: left;
   cursor: pointer;
 }
@@ -559,9 +620,9 @@ function onRowFocus(index: number): void {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px 16px;
-  margin-top: 14px;
-  padding-top: 12px;
+  gap: 8px 16px;
+  margin-top: 8px;
+  padding-top: 8px;
   border-top: 1px solid var(--md-hairline);
   font-size: 12px;
   color: var(--md-text-muted);
@@ -586,15 +647,41 @@ function onRowFocus(index: number): void {
   gap: 6px;
 }
 
-.page-size-select {
-  min-height: 28px;
-  padding: 2px 8px;
-  border: 1px solid var(--md-hairline);
-  border-radius: var(--md-radius-pill);
-  background: var(--md-surface-container-low);
-  color: var(--md-text-primary);
-  font-size: 12px;
+.back-to-top {
+  position: fixed;
+  right: 28px;
+  bottom: 24px;
+  z-index: 900;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 1px solid var(--md-glass-border, var(--md-hairline));
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--md-secondary-container) 82%, var(--md-popover-bg, #ffffff));
+  color: var(--md-on-secondary-container);
+  backdrop-filter: var(--md-glass-filter, blur(14px));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
   cursor: pointer;
+  transition:
+    transform var(--md-motion-state),
+    box-shadow var(--md-motion-state),
+    background-color var(--md-motion-state);
+}
+
+.back-to-top:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
+}
+
+.back-to-top:active {
+  transform: scale(0.96);
+}
+
+.back-to-top .app-icon {
+  width: 19px;
+  height: 19px;
 }
 
 .page-buttons {

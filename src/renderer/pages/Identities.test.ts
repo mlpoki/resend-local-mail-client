@@ -59,6 +59,7 @@ interface Harness {
     create: ReturnType<typeof vi.fn>
     update: ReturnType<typeof vi.fn>
     setDefault: ReturnType<typeof vi.fn>
+    delete: ReturnType<typeof vi.fn>
     domains: ReturnType<typeof vi.fn>
   }
   query: (testid: string) => HTMLElement | null
@@ -108,10 +109,14 @@ async function mount(options: {
   })
   const update = vi.fn(async (input: unknown) => ({ ok: true as const, data: identity() }))
   const setDefault = vi.fn(async (input: unknown) => ({ ok: true as const, data: rows }))
+  const remove = vi.fn(async (input: unknown) => {
+    const id = (input as { id: string }).id
+    return { ok: true as const, data: rows.filter((row) => row.id !== id) }
+  })
   const domainList = vi.fn(async () => ({ ok: true as const, data: domainRows }))
 
   const api = {
-    identity: { list, create, update, setDefault },
+    identity: { list, create, update, setDefault, delete: remove },
     domain: { list: domainList, create: vi.fn(), verify: vi.fn() },
     credential: { status: vi.fn(async () => ({ ok: true as const, data: { configured: true } })) },
   } as unknown as Api
@@ -139,7 +144,7 @@ async function mount(options: {
 
   return {
     root,
-    api: { list, create, update, setDefault, domains: domainList },
+    api: { list, create, update, setDefault, delete: remove, domains: domainList },
     query,
     queryAll,
     text: (testid) => query(testid)?.textContent?.trim() ?? '',
@@ -468,6 +473,33 @@ describe('identity page · creating', () => {
     await harness.click('identity-create')
 
     expect(harness.text('create-error')).toContain('hello@example.com')
+
+    harness.destroy()
+  })
+})
+
+describe('identity page · deleting', () => {
+  it('shows inline confirmation with default warning and removes on confirm', async () => {
+    const harness = await mount({
+      identities: [
+        identity({ id: 'id-def', emailAddress: 'def@example.com', isDefault: true }),
+        identity({ id: 'id-other', emailAddress: 'other@example.com', isDefault: false }),
+      ],
+    })
+
+    await harness.click('identity-delete-id-def')
+    const confirmBox = harness.query('identity-delete-confirm-id-def')
+    expect(confirmBox).not.toBeNull()
+    expect(confirmBox?.textContent).toContain('这是当前默认发件身份，删除后需重新设置默认身份')
+
+    await harness.click('identity-delete-cancel-id-def')
+    expect(harness.query('identity-delete-confirm-id-def')).toBeNull()
+    expect(harness.api.delete).not.toHaveBeenCalled()
+
+    await harness.click('identity-delete-id-def')
+    await harness.click('identity-delete-submit-id-def')
+    expect(harness.api.delete).toHaveBeenCalledWith({ id: 'id-def' })
+    expect(harness.root.querySelectorAll('.row')).toHaveLength(1)
 
     harness.destroy()
   })

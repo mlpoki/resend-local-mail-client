@@ -40,6 +40,7 @@ const updateError = ref<string | null>(null)
 const updateErrorId = ref<string | null>(null)
 const updatingId = ref<string | null>(null)
 const promotingId = ref<string | null>(null)
+const deletingId = ref<string | null>(null)
 
 async function refresh(): Promise<void> {
   if (!window.api) {
@@ -134,6 +135,20 @@ async function setDefault(id: string): Promise<ActionOutcome> {
   }
 }
 
+async function remove(id: string): Promise<ActionOutcome> {
+  deletingId.value = id
+  try {
+    identities.value = await callIpc<SenderIdentity[]>(() => bridge().identity.delete({ id }))
+    return { ok: true }
+  } catch (failure) {
+    if (failure instanceof IpcFailure) useRuntimeAlert().raise(failure.code, failure.message)
+    error.value = toError(failure)
+    return { ok: false }
+  } finally {
+    deletingId.value = null
+  }
+}
+
 /**
  * The query's order for a row the page already has, re-applied after an edit.
  *
@@ -179,6 +194,7 @@ export interface IdentityState {
   updateErrorFor(id: string): string | null
   readonly updatingId: Readonly<typeof updatingId>
   readonly promotingId: Readonly<typeof promotingId>
+  readonly deletingId: Readonly<typeof deletingId>
   readonly defaultIdentity: Readonly<typeof defaultIdentity>
   readonly selectableAsFrom: Readonly<typeof selectableAsFrom>
   refresh(): Promise<void>
@@ -190,6 +206,7 @@ export interface IdentityState {
   }): Promise<ActionOutcome>
   update(input: { id: string; displayName?: string | null; replyTo?: string | null }): Promise<ActionOutcome>
   setDefault(id: string): Promise<ActionOutcome>
+  remove(id: string): Promise<ActionOutcome>
   byId(id: string): SenderIdentity | null
 }
 
@@ -203,12 +220,14 @@ const state: IdentityState = {
   updateErrorFor: (id: string) => (updateErrorId.value === id ? updateError.value : null),
   updatingId,
   promotingId,
+  deletingId,
   defaultIdentity,
   selectableAsFrom,
   refresh,
   create,
   update,
   setDefault,
+  remove,
   byId,
 }
 
@@ -232,4 +251,5 @@ export function resetIdentityStore(): void {
   updateErrorId.value = null
   updatingId.value = null
   promotingId.value = null
+  deletingId.value = null
 }

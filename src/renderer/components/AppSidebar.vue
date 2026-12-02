@@ -4,6 +4,7 @@ import type { MailFolder } from '../../shared/schemas/mail'
 import AppIcon from './AppIcon.vue'
 import SyncStatus from './SyncStatus.vue'
 import { FOLDER_TABS, SIDEBAR_ADDRESS_LIMIT, visibleChips } from './mail-list-format'
+import { copyText, openContextMenu } from '../stores/context-menu'
 import { useMail, type AddressEntry } from '../stores/mail'
 
 type AppView = 'inbox' | 'outbound' | 'domains' | 'identities' | 'settings'
@@ -26,6 +27,16 @@ const emit = defineEmits<{
 }>()
 
 const SIDEBAR_STORAGE_KEY = 'sidebarCollapsed'
+const SIDEBAR_WIDTH_KEY = 'sidebarWidth'
+const SIDEBAR_DEFAULT_WIDTH = 224
+const SIDEBAR_MIN_WIDTH = 180
+const SIDEBAR_MAX_WIDTH = 340
+const SIDEBAR_COLLAPSE_THRESHOLD = 130
+const SIDEBAR_EXPAND_THRESHOLD = 110
+
+function clampSidebarWidth(width: number): number {
+  return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)))
+}
 
 function readSidebarCollapsed(): boolean {
   try {
@@ -35,19 +46,42 @@ function readSidebarCollapsed(): boolean {
   }
 }
 
+function readSidebarWidth(): number {
+  try {
+    if (typeof localStorage === 'undefined') return SIDEBAR_DEFAULT_WIDTH
+    const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
+    return Number.isFinite(raw) && raw > 0 ? clampSidebarWidth(raw) : SIDEBAR_DEFAULT_WIDTH
+  } catch {
+    return SIDEBAR_DEFAULT_WIDTH
+  }
+}
+
+function persistSidebarState(nextCollapsed: boolean, nextWidth: number): void {
+  try {
+    localStorage.setItem(SIDEBAR_STORAGE_KEY, String(nextCollapsed))
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(nextWidth))
+  } catch {
+    // Ignore storage unavailability.
+  }
+}
+
 const mail = useMail()
 const collapsed = ref(readSidebarCollapsed())
+const sidebarWidth = ref(readSidebarWidth())
+const isResizing = ref(false)
 const addressesSectionOpen = ref(true)
 const chipsExpanded = ref(false)
 const addressSearch = ref('')
 const collapsedPopoverOpen = ref(false)
 
+const sidebarRef = ref<HTMLElement | null>(null)
 const navRef = ref<HTMLElement | null>(null)
 const popoverWrapRef = ref<HTMLElement | null>(null)
 const pillTop = ref(0)
 const pillHeight = ref(0)
 const pillVisible = ref(false)
 let resizeObserver: ResizeObserver | null = null
+let activeResizeCleanup: (() => void) | null = null
 
 const folderNavItems = FOLDER_TABS
 
@@ -74,20 +108,96 @@ const popoverAddresses = computed(() => {
   return mail.addresses.value.filter((entry) => entry.address.toLowerCase().includes(keyword))
 })
 
-function toggleCollapsed(): void {
+function onResizeStart(event: PointerEvent): void {
+  if (event.button !== 0) return
+  event.preventDefault()
+  activeResizeCleanup?.()
+
+  const sidebarLeft = sidebarRef.value?.getBoundingClientRect().left ?? 0
+  isResizing.value = true
+  // Prevent immediate re-collapse right after expanding at clientX 110..130px until pointer moves past 130px.
+  let suppressCollapseUntilPastThreshold = collapsed.value
+  const prevUserSelect = document.body.style.userSelect
+  const prevCursor = document.body.style.cursor
+  document.body.style.userSelect = 'none'
+  document.body.style.cursor = 'col-resize'
+
+  const onPointerMove = (moveEvent: PointerEvent): void => {
+    const offsetX = moveEvent.clientX - sidebarLeft
+    if (!collapsed.value) {
+      if (suppressCollapseUntilPastThreshold) {
+        if (offsetX >= SIDEBAR_COLLAPSE_THRESHOLD) {
+          suppressCollapseUntilPastThreshold = false
+        } else {
+          return
+        }
+      }
+      if (offsetX < SIDEBAR_COLLAPSE_THRESHOLD) {
+        collapsed.value = true
+        collapsedPopoverOpen.value = false
+      } else {
+        sidebarWidth.value = clampSidebarWidth(offsetX)
+      }
+      return
+    }
+    if (moveEvent.clientX > SIDEBAR_EXPAND_THRESHOLD) {
+      collapsed.value = false
+      collapsedPopoverOpen.value = false
+      suppressCollapseUntilPastThreshold = offsetX < SIDEBAR_COLLAPSE_THRESHOLD
+      if (offsetX >= SIDEBAR_MIN_WIDTH) {
+        sidebarWidth.value = clampSidebarWidth(offsetX)
+      }
+    }
+  }
+
+  const finishResize = (): void => {
+    activeResizeCleanup?.()
+    persistSidebarState(collapsed.value, sidebarWidth.value)
+    schedulePillUpdate()
+  }
+
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('pointerup', finishResize)
+  window.addEventListener('pointercancel', finishResize)
+
+  activeResizeCleanup = () => {
+    isResizing.value = false
+    document.body.style.userSelect = prevUserSelect
+    document.body.style.cursor = prevCursor
+    window.removeEventListener('pointermove', onPointerMove)
+    window.removeEventListener('pointerup', finishResize)
+    window.removeEventListener('pointercancel', finishResize)
+    activeResizeCleanup = null
+  }
+}
+
+function onResizeDoubleClick(): void {
   collapsed.value = !collapsed.value
   collapsedPopoverOpen.value = false
-  try {
-    localStorage.setItem(SIDEBAR_STORAGE_KEY, String(collapsed.value))
-  } catch {
-    // Ignore storage unavailability.
-  }
+  persistSidebarState(collapsed.value, sidebarWidth.value)
+  schedulePillUpdate()
 }
 
 function selectAddress(entry: AddressEntry): void {
   mail.setAddress(mail.address.value === entry.address ? null : entry.address)
   void mail.refresh()
   if (collapsed.value) collapsedPopoverOpen.value = false
+}
+
+function openAddressMenu(entry: AddressEntry, event: MouseEvent): void {
+  const isSelected = mail.address.value === entry.address
+  openContextMenu(event, [
+    {
+      label: isSelected ? '取消筛选' : '按此地址筛选',
+      icon: 'filter',
+      action: () => selectAddress(entry),
+    },
+    {
+      label: '复制收件地址',
+      icon: 'copy',
+      action: () => copyText(entry.address, '已复制收件地址'),
+    },
+  ])
 }
 
 function clearAddress(): void {
@@ -165,6 +275,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  activeResizeCleanup?.()
   resizeObserver?.disconnect()
   resizeObserver = null
   window.removeEventListener('resize', updatePillPosition)
@@ -175,9 +286,11 @@ onBeforeUnmount(() => {
 
 <template>
   <aside
+    ref="sidebarRef"
     class="sidebar"
-    :class="{ 'is-collapsed': collapsed }"
+    :class="{ 'is-collapsed': collapsed, 'is-resizing': isResizing }"
     :data-collapsed="collapsed"
+    :style="collapsed ? undefined : { width: `${sidebarWidth}px` }"
     aria-label="主导航"
   >
     <div class="sidebar-top">
@@ -187,16 +300,6 @@ onBeforeUnmount(() => {
         </span>
         <span v-if="!collapsed" class="brand-name">Resend Local Mail</span>
       </div>
-      <button
-        type="button"
-        class="collapse-btn m3-button m3-button--text"
-        :aria-label="collapsed ? '展开侧栏' : '折叠侧栏'"
-        :title="collapsed ? '展开侧栏' : '折叠侧栏'"
-        data-testid="sidebar-toggle"
-        @click="toggleCollapsed"
-      >
-        <AppIcon :name="collapsed ? 'chevronRight' : 'sidebar'" />
-      </button>
     </div>
 
     <div class="compose-wrap">
@@ -333,6 +436,7 @@ onBeforeUnmount(() => {
                 :data-testid="`address-chip-${entry.address}`"
                 :title="entry.address"
                 @click="selectAddress(entry)"
+                @contextmenu.prevent="openAddressMenu(entry, $event)"
               >
                 <span class="address-name m3-mono">{{ entry.address }}</span>
                 <span class="address-count">{{ entry.count }}</span>
@@ -408,7 +512,9 @@ onBeforeUnmount(() => {
                   class="address-item"
                   :data-active="mail.address.value === entry.address"
                   :data-testid="`address-chip-${entry.address}`"
+                  :title="entry.address"
                   @click="selectAddress(entry)"
+                  @contextmenu.prevent="openAddressMenu(entry, $event)"
                 >
                   <span class="address-name m3-mono">{{ entry.address }}</span>
                   <span class="address-count">{{ entry.count }}</span>
@@ -472,6 +578,16 @@ onBeforeUnmount(() => {
         @open-credentials="emit('open-credentials')"
       />
     </div>
+
+    <div
+      class="resize-handle"
+      data-testid="sidebar-resize-handle"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="拖动调整侧栏宽度，双击折叠或展开"
+      @pointerdown="onResizeStart"
+      @dblclick="onResizeDoubleClick"
+    ></div>
   </aside>
 </template>
 
@@ -491,8 +607,40 @@ onBeforeUnmount(() => {
   transition: width var(--md-motion-sidebar-duration) var(--md-motion-emphasized);
 }
 
+.sidebar.is-resizing {
+  transition: none;
+}
+
 .sidebar.is-collapsed {
   width: 68px;
+}
+
+.resize-handle {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  z-index: 30;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.resize-handle::after {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 2px;
+  width: 2px;
+  border-radius: 9999px;
+  background: transparent;
+  content: '';
+  transition: background-color 150ms ease;
+}
+
+.resize-handle:hover::after,
+.sidebar.is-resizing .resize-handle::after {
+  background: color-mix(in srgb, var(--md-primary) 55%, transparent);
 }
 
 .sidebar-top {
@@ -505,8 +653,7 @@ onBeforeUnmount(() => {
 }
 
 .sidebar.is-collapsed .sidebar-top {
-  flex-direction: column;
-  gap: 6px;
+  justify-content: center;
   padding: 0 8px;
 }
 
@@ -543,19 +690,6 @@ onBeforeUnmount(() => {
   letter-spacing: -0.01em;
 }
 
-.collapse-btn {
-  width: 32px;
-  min-height: 32px;
-  padding: 0;
-  flex: none;
-  color: var(--md-text-secondary);
-}
-
-.collapse-btn .app-icon {
-  width: 17px;
-  height: 17px;
-}
-
 .compose-wrap {
   padding: 12px 12px 8px;
 }
@@ -585,7 +719,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  overflow-x: visible;
+  overflow-x: hidden;
   padding: 4px 10px;
 }
 
@@ -759,9 +893,11 @@ onBeforeUnmount(() => {
 
 .address-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   max-height: 220px;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .address-item {
@@ -770,6 +906,8 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 6px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 28px;
   padding: 3px 10px;
   border: 0;
@@ -778,6 +916,7 @@ onBeforeUnmount(() => {
   color: var(--md-text-secondary);
   font-size: 12px;
   text-align: left;
+  overflow: hidden;
   cursor: pointer;
 }
 
@@ -860,9 +999,11 @@ onBeforeUnmount(() => {
 
 .popover-address-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   max-height: 240px;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .sidebar-footer {

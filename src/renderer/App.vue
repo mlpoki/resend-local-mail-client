@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppIcon from './components/AppIcon.vue'
 import AppSidebar from './components/AppSidebar.vue'
+import ContextMenu from './components/ContextMenu.vue'
 import CredentialBanner from './components/CredentialBanner.vue'
 import CredentialModal from './components/CredentialModal.vue'
 import InboxPane from './components/InboxPane.vue'
@@ -17,6 +18,7 @@ import type { MailFolder } from '../shared/schemas/mail'
 import type { AppNavigatePayload, AppPlaySoundPayload } from '../shared/schemas/settings'
 import type { OutboundEmail } from '../shared/schemas/outbound-types'
 import { useAppearance } from './stores/appearance'
+import { closeContextMenu } from './stores/context-menu'
 import { useCredentials } from './stores/credentials'
 import { useDomains } from './stores/domains'
 import { useMail } from './stores/mail'
@@ -254,6 +256,19 @@ function closeMail(): void {
 function leaveView(_element: Element, done: () => void): void {
   done()
 }
+
+function onShellContextMenu(event: MouseEvent): void {
+  const target = event.target as HTMLElement | null
+  if (
+    target !== null &&
+    (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+  ) {
+    closeContextMenu()
+    return
+  }
+  event.preventDefault()
+  closeContextMenu()
+}
 </script>
 
 <template>
@@ -261,7 +276,7 @@ function leaveView(_element: Element, done: () => void): void {
 
   <Onboarding v-else-if="showOnboarding" @configured="onConfigured" @skip="onSkip" />
 
-  <main v-else class="shell">
+  <main v-else class="shell" @contextmenu="onShellContextMenu">
     <AppSidebar
       :view="view"
       :compose-active="composeSession !== null"
@@ -400,6 +415,7 @@ function leaveView(_element: Element, done: () => void): void {
               @configure="openCredentialSetup"
               @open-domains="openDomains"
               @open="onOpenMail"
+              @reply="openReplyCompose"
             />
 
             <Outbound
@@ -441,6 +457,8 @@ function leaveView(_element: Element, done: () => void): void {
       @saved="onCredentialSaved"
       @cleared="onCredentialCleared"
     />
+
+    <ContextMenu />
   </main>
 </template>
 
@@ -571,7 +589,7 @@ function leaveView(_element: Element, done: () => void): void {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 6px clamp(16px, 2.5vw, 28px) 28px;
+  padding: 6px clamp(16px, 2.5vw, 28px) 20px;
 }
 
 .shell-content {

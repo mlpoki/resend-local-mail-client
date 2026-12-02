@@ -158,6 +158,8 @@ export interface IdentityRepository {
   update(id: string, patch: IdentityUpdatePatch): SenderIdentity
   /** Clears every other default and sets this one; returns the reordered list. */
   setDefault(id: string): SenderIdentity[]
+  /** Removes one identity in a transaction and returns the remaining sorted list. */
+  remove(id: string): SenderIdentity[]
 }
 
 export function createIdentityRepository(options: IdentityRepositoryOptions): IdentityRepository {
@@ -283,6 +285,16 @@ export function createIdentityRepository(options: IdentityRepositoryOptions): Id
       database.transaction(() => {
         clearDefaults(id)
         database.prepare('UPDATE sender_identities SET is_default = 1 WHERE id = ?').run(id)
+      })()
+      return repo.list()
+    },
+
+    remove(id) {
+      database.transaction(() => {
+        if (readById(id) === null) {
+          throw new AppErrorException('INVALID_ARGUMENT', '这个发件身份不在本地列表里，请刷新后重试')
+        }
+        database.prepare('DELETE FROM sender_identities WHERE id = ?').run(id)
       })()
       return repo.list()
     },

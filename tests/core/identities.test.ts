@@ -439,3 +439,36 @@ describe('identity service · domain deletion', () => {
     )
   })
 })
+
+describe('identity service · deleteIdentity', () => {
+  it('removes the identity, returns the updated list, and writes an audit row', async () => {
+    const { service, auditRows } = makeService()
+    const first = await service.create({ emailAddress: 'a@example.com', isDefault: true })
+    const second = await service.create({ emailAddress: 'b@example.com' })
+    auditRows.length = 0
+
+    const listed = await service.deleteIdentity(first.id)
+
+    expect(addressesOf(listed)).toEqual(['b@example.com'])
+    expect(listed.some((identity) => identity.isDefault)).toBe(false)
+    expect(service.list().map((identity) => identity.id)).toEqual([second.id])
+    expect(auditRows).toEqual([
+      {
+        action: 'identity.delete',
+        actor: 'user',
+        target: `${first.id} (${first.emailAddress})`,
+        result: 'ok',
+      },
+    ])
+  })
+
+  it('refuses an id that does not exist and records a failed audit entry', async () => {
+    const { service, auditRows } = makeService()
+    auditRows.length = 0
+
+    expect(await codeOf(() => service.deleteIdentity('missing-id'))).toBe('INVALID_ARGUMENT')
+    expect(auditRows).toEqual([
+      { action: 'identity.delete', actor: 'user', result: 'failed' },
+    ])
+  })
+})

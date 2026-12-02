@@ -22,6 +22,7 @@ import { replyPrepareInput } from './reply'
 import { backupExportInput, backupRestoreInput } from './backup'
 import {
   identityCreateInput,
+  identityDeleteInput,
   identitySetDefaultInput,
   identityUpdateInput,
 } from './identity'
@@ -62,6 +63,7 @@ export const CHANNEL_INPUT_SCHEMAS: Record<IpcChannel, ZodType> = {
   'identity.create': identityCreateInput,
   'identity.setDefault': identitySetDefaultInput,
   'identity.update': identityUpdateInput,
+  'identity.delete': identityDeleteInput,
   'settings.get': noInput,
   'settings.set': settingsSetInput,
   'settings.pickSound': noInput,

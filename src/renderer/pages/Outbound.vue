@@ -4,6 +4,7 @@ import type { OutboundUnknownDecision } from '../../shared/schemas/outbound'
 import type { OutboundEmail } from '../../shared/schemas/outbound-types'
 import AppIcon from '../components/AppIcon.vue'
 import { describeCode } from '../lib/api'
+import { copyText, openContextMenu } from '../stores/context-menu'
 import { useOutbound } from '../stores/outbound'
 import {
   describeOutboundStatus,
@@ -65,6 +66,27 @@ function confirmMessage(decision: OutboundUnknownDecision): string {
     ? '确认上次请求未发出并创建新记录重新发送？原未知记录将保留以便追溯。'
     : '确认这封信确实已发出？将标记为「接受（人工确认）」且不再追踪或重发。'
 }
+
+function openOutboundMenu(row: OutboundEmail, event: MouseEvent): void {
+  openContextMenu(event, [
+    {
+      label: '继续编辑草稿',
+      icon: 'edit',
+      disabled: row.status !== 'draft',
+      action: () => emit('open-draft', { id: row.id }),
+    },
+    {
+      label: '复制收件人地址',
+      icon: 'copy',
+      action: () => copyText(formatRecipients(row), '已复制收件人地址'),
+    },
+    {
+      label: '复制邮件主题',
+      icon: 'copy',
+      action: () => copyText(row.subject || '（无主题）', '已复制邮件主题'),
+    },
+  ])
+}
 </script>
 
 <template>
@@ -114,6 +136,7 @@ function confirmMessage(decision: OutboundUnknownDecision): string {
         data-testid="outbound-row"
         :data-outbound-id="row.id"
         :data-status="statusView.kind"
+        @contextmenu.prevent="openOutboundMenu(row, $event)"
       >
         <div class="row-main">
           <div class="row-top">

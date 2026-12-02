@@ -18,6 +18,7 @@ import type { ReplyPrepareInput } from '../shared/schemas/reply'
 import type { BackupExportInput, BackupRestoreInput } from '../shared/schemas/backup'
 import type {
   IdentityCreateInput,
+  IdentityDeleteInput,
   IdentitySetDefaultInput,
   IdentityUpdateInput,
 } from '../shared/schemas/identity'
@@ -78,6 +79,7 @@ export function createApi(invoke: InvokeIpc) {
       create: (input: IdentityCreateInput) => invoke('identity.create', input),
       setDefault: (input: IdentitySetDefaultInput) => invoke('identity.setDefault', input),
       update: (input: IdentityUpdateInput) => invoke('identity.update', input),
+      delete: (input: IdentityDeleteInput) => invoke('identity.delete', input),
     },
     settings: {
       get: () => invoke('settings.get'),

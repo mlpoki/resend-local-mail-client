@@ -50,5 +50,10 @@ export function createIdentityHandlers(deps: IdentityHandlerDeps): IpcHandlerMap
       }
       return service.update({ id, displayName, replyTo, emailAddress })
     },
+
+    'identity.delete': (input): Promise<SenderIdentity[]> => {
+      const { id } = input as { id: string }
+      return service.deleteIdentity(id)
+    },
   }
 }

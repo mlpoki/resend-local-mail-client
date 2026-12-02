@@ -61,6 +61,7 @@ export interface IdentityService {
   create(command: CreateIdentityCommand): Promise<SenderIdentity>
   update(command: UpdateIdentityCommand): Promise<SenderIdentity>
   setDefault(id: string): Promise<SenderIdentity[]>
+  deleteIdentity(id: string): Promise<SenderIdentity[]>
 }
 
 const emailFormat = z.email()
@@ -244,6 +245,40 @@ export function createIdentityService(deps: IdentityServiceDeps): IdentityServic
         action: 'identity.setDefault',
         actor: 'user',
         target: before.id,
+        result: 'ok',
+      })
+      return listed
+    },
+
+    async deleteIdentity(id) {
+      const before = repository.findById(id)
+      if (before === null) {
+        auditAction(audit, logger, {
+          action: 'identity.delete',
+          actor: 'user',
+          result: 'failed',
+        })
+        throw new AppErrorException('INVALID_ARGUMENT', '这个发件身份不在本地列表里，请刷新后重试')
+      }
+
+      const targetSummary = `${before.id} (${before.emailAddress})`
+      let listed: SenderIdentity[]
+      try {
+        listed = repository.remove(id)
+      } catch (error) {
+        auditAction(audit, logger, {
+          action: 'identity.delete',
+          actor: 'user',
+          target: targetSummary,
+          result: 'failed',
+        })
+        throw asWriteFailure(error)
+      }
+
+      auditAction(audit, logger, {
+        action: 'identity.delete',
+        actor: 'user',
+        target: targetSummary,
         result: 'ok',
       })
       return listed

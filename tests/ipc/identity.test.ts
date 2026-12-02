@@ -130,6 +130,21 @@ describe('identity channels · the preload round trip', () => {
     expect(identity.canSend).toBe(true)
     expect(identity.usableForFrom).toBe(false)
   })
+
+  it('deletes an identity through window.api and returns the remaining list', async () => {
+    const { api } = setup()
+    const first = await api.identity.create({ emailAddress: 'a@example.com', isDefault: true })
+    const second = await api.identity.create({ emailAddress: 'b@example.com' })
+    if (!first.ok || !second.ok) throw new Error('create failed')
+
+    const deleted = await api.identity.delete({ id: (first.data as SenderIdentity).id })
+    expect(deleted.ok).toBe(true)
+    if (deleted.ok) {
+      expect((deleted.data as SenderIdentity[]).map((row) => row.emailAddress)).toEqual([
+        'b@example.com',
+      ])
+    }
+  })
 })
 
 describe('identity channels · invalid arguments', () => {
@@ -174,6 +189,17 @@ describe('identity channels · invalid arguments', () => {
     const result = await api.identity.setDefault({} as unknown as { id: string })
     expect(result.ok).toBe(false)
     if (!result.ok) expect(result.error.code).toBe('INVALID_ARGUMENT')
+  })
+
+  it('returns INVALID_ARGUMENT when delete has missing id or extra fields', async () => {
+    const { api } = setup()
+    const missing = await api.identity.delete({} as unknown as { id: string })
+    expect(missing.ok).toBe(false)
+    if (!missing.ok) expect(missing.error.code).toBe('INVALID_ARGUMENT')
+
+    const extra = await api.identity.delete({ id: 'abc', extra: true } as unknown as { id: string })
+    expect(extra.ok).toBe(false)
+    if (!extra.ok) expect(extra.error.code).toBe('INVALID_ARGUMENT')
   })
 
   it('takes no payload on identity.list', async () => {

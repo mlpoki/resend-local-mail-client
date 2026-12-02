@@ -3,6 +3,7 @@ import { onMounted, ref, watch } from 'vue'
 import { SETTINGS_RANGES } from '../../shared/settings'
 import type { NotifySound } from '../../shared/schemas/settings'
 import AppearanceSettings from '../components/AppearanceSettings.vue'
+import ThemeSelect from '../components/ThemeSelect.vue'
 import { useSettings } from '../stores/settings'
 
 const emit = defineEmits<{
@@ -52,13 +53,14 @@ async function onToggle(
   await store.update({ [field]: checked })
 }
 
-async function onSoundChange(event: Event): Promise<void> {
-  const select = event.target as HTMLSelectElement
-  const value = select.value as NotifySound
-  const applied = await store.selectNotifySound(value)
-  if (!applied) {
-    select.value = store.settings.value.notifySound
-  }
+const NOTIFY_SOUND_OPTIONS = [
+  { value: 'off', label: '关闭' },
+  { value: 'system', label: '系统提示音' },
+  { value: 'custom', label: '自定义音频文件' },
+] as const
+
+async function onSoundChange(value: string | number): Promise<void> {
+  await store.selectNotifySound(value as NotifySound)
 }
 </script>
 
@@ -184,17 +186,14 @@ async function onSoundChange(event: Event): Promise<void> {
 
       <div class="field-row">
         <label for="notify-sound">提示音效</label>
-        <select
+        <ThemeSelect
           id="notify-sound"
-          class="m3-input"
-          :value="store.settings.value.notifySound"
-          data-testid="select-notify-sound"
+          test-id="select-notify-sound"
+          aria-label="提示音效"
+          :model-value="store.settings.value.notifySound"
+          :options="NOTIFY_SOUND_OPTIONS"
           @change="onSoundChange"
-        >
-          <option value="off">关闭</option>
-          <option value="system">系统提示音</option>
-          <option value="custom">自定义音频文件</option>
-        </select>
+        />
 
         <button
           type="button"
@@ -248,15 +247,6 @@ async function onSoundChange(event: Event): Promise<void> {
         </button>
       </div>
     </section>
-
-    <section class="card muted" data-testid="settings-known-limitations">
-      <h3>已知限制说明</h3>
-      <ul>
-        <li>Windows「专注助手 / 勿扰模式」开启时会拦截系统 Toast 通知，应用无法绕过。</li>
-        <li>应用完全退出后不会收到新邮件通知；仅在托盘常驻或已开启开机自启并运行时可接收通知。</li>
-        <li>开发（dev）模式下系统通知可能显示为 "Electron"，实际应用名与图标以打包安装包为准。</li>
-      </ul>
-    </section>
   </section>
 </template>
 
@@ -271,8 +261,6 @@ async function onSoundChange(event: Event): Promise<void> {
 .card h3 { margin: 0 0 8px; font-size: 16px; font-weight: 650; }
 .card .m3-input { background: var(--md-surface-container); }
 .card input[type='number'] { width: 94px; }
-.card ul { margin: 6px 0 0; padding-inline-start: 20px; color: var(--md-text-secondary); }
-.card li + li { margin-top: 3px; }
 .field-row, .actions, .checkbox-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; }
 .field-row label { font-weight: 600; }
 

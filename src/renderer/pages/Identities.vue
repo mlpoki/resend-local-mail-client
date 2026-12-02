@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { describeCode } from '../lib/api'
+import { copyText, openContextMenu } from '../stores/context-menu'
 import { useDomains } from '../stores/domains'
 import { useIdentities } from '../stores/identities'
 import {
@@ -53,6 +54,7 @@ const creating = ref(false)
 const editingId = ref<string | null>(null)
 const editName = ref('')
 const editReplyTo = ref('')
+const confirmDeleteId = ref<string | null>(null)
 
 const rows = computed(() => identities.identities.value)
 const warning = computed(() => addressWarning(emailAddress.value, domains.domains.value))
@@ -96,6 +98,7 @@ async function submitCreate(): Promise<void> {
 }
 
 function startEdit(identity: SenderIdentity): void {
+  confirmDeleteId.value = null
   editingId.value = identity.id
   editName.value = identity.displayName ?? ''
   editReplyTo.value = identity.replyTo ?? ''
@@ -140,6 +143,54 @@ function startCreateFrom(identity: SenderIdentity): void {
 
 async function promote(id: string): Promise<void> {
   await identities.setDefault(id)
+}
+
+function requestDelete(identity: SenderIdentity): void {
+  if (editingId.value === identity.id) cancelEdit()
+  confirmDeleteId.value = identity.id
+}
+
+function cancelDelete(): void {
+  confirmDeleteId.value = null
+}
+
+async function confirmDelete(identity: SenderIdentity): Promise<void> {
+  const outcome = await identities.remove(identity.id)
+  if (outcome.ok && confirmDeleteId.value === identity.id) {
+    confirmDeleteId.value = null
+  }
+}
+
+function openIdentityMenu(identity: SenderIdentity, event: MouseEvent): void {
+  openContextMenu(event, [
+    {
+      label: '设为默认',
+      icon: 'check',
+      disabled:
+        identity.isDefault ||
+        !identity.usableForFrom ||
+        identities.promotingId.value === identity.id,
+      action: () => promote(identity.id),
+    },
+    {
+      label: '编辑身份',
+      icon: 'edit',
+      action: () => startEdit(identity),
+    },
+    {
+      label: '复制发件地址',
+      icon: 'copy',
+      action: () => copyText(identity.emailAddress, '已复制发件地址'),
+    },
+    { type: 'divider' },
+    {
+      label: '删除身份',
+      icon: 'trash',
+      danger: true,
+      disabled: identities.deletingId.value === identity.id,
+      action: () => requestDelete(identity),
+    },
+  ])
 }
 </script>
 
@@ -265,6 +316,7 @@ async function promote(id: string): Promise<void> {
         class="row"
         :data-address="identity.emailAddress"
         :data-usable="String(identity.usableForFrom)"
+        @contextmenu.prevent="openIdentityMenu(identity, $event)"
       >
         <div class="row-head">
           <div class="row-title">
@@ -293,6 +345,16 @@ async function promote(id: string): Promise<void> {
             <button type="button" class="action m3-button" data-testid="edit-button" @click="startEdit(identity)">
               编辑
             </button>
+
+            <button
+              type="button"
+              class="action m3-button m3-button--danger"
+              :data-testid="`identity-delete-${identity.id}`"
+              :disabled="identities.deletingId.value === identity.id"
+              @click="requestDelete(identity)"
+            >
+              {{ identities.deletingId.value === identity.id ? '删除中…' : '删除' }}
+            </button>
           </div>
         </div>
 
@@ -308,6 +370,41 @@ async function promote(id: string): Promise<void> {
         >
           {{ unusableHint(identity) }}
         </p>
+
+        <div
+          v-if="confirmDeleteId === identity.id"
+          class="delete-confirm m3-fade-in"
+          role="alertdialog"
+          :data-testid="`identity-delete-confirm-${identity.id}`"
+        >
+          <p class="delete-confirm-text">
+            {{
+              identity.isDefault
+                ? `这是当前默认发件身份，删除后需重新设置默认身份。确认删除 ${identity.emailAddress} 吗？`
+                : `确认删除发件身份 ${identity.emailAddress} 吗？历史发送记录不受影响。`
+            }}
+          </p>
+          <div class="delete-confirm-actions">
+            <button
+              type="button"
+              class="m3-button m3-button--text"
+              :data-testid="`identity-delete-cancel-${identity.id}`"
+              :disabled="identities.deletingId.value === identity.id"
+              @click="cancelDelete"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="m3-button m3-button--danger"
+              :data-testid="`identity-delete-submit-${identity.id}`"
+              :disabled="identities.deletingId.value === identity.id"
+              @click="confirmDelete(identity)"
+            >
+              {{ identities.deletingId.value === identity.id ? '删除中…' : '确认删除' }}
+            </button>
+          </div>
+        </div>
 
         <!-- Inline edit: display name and reply-to only; the address is text. -->
         <form
@@ -419,4 +516,18 @@ async function promote(id: string): Promise<void> {
 .edit-address { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; overflow-wrap: anywhere; }
 .edit-address-note { color: var(--md-text-muted); font-size: 12px; }
 .edit-actions { justify-content: flex-end; }
+.delete-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: var(--md-radius-panel);
+  background: var(--md-danger-bg);
+  color: var(--md-danger-text);
+}
+.delete-confirm-text { margin: 0; font-size: 13px; }
+.delete-confirm-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.delete-confirm-actions .m3-button--text { color: inherit; }
 </style>

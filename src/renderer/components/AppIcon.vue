@@ -31,6 +31,10 @@ const paths = {
   close: 'M6 6l12 12 M18 6L6 18',
   atSign: 'M16 12a4 4 0 1 1-2-3.5 M16 8v5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-3.5 7.1',
   key: 'M15 7a4 4 0 1 0 2.8 6.8L21 17v3h-3v-2h-2l-2.1-2.1A4 4 0 0 0 15 7z M15.5 10.5h.01',
+  arrowUp: 'M12 19V5 M5 12l7-7 7 7',
+  copy: 'M9 9h10v10H9z M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1',
+  mailOpen: 'M3 9l9-6 9 6v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 9l9 6 9-6',
+  filter: 'M4 5h16l-6 7v6l-4 2v-8z',
 } as const
 </script>
 

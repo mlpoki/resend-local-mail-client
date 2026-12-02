@@ -101,7 +101,7 @@ try {
   await handle.cdp.enableDiagnostics()
   await skipOnboardingIfShown(handle.cdp)
 
-  // 1. Preload surface: 33 methods, no ipcRenderer.
+  // 1. Preload surface: 34 methods, no ipcRenderer.
   const preloadCheck = await handle.cdp.evaluate(`(() => {
     const names = []
     for (const [ns, val] of Object.entries(window.api ?? {})) {
@@ -113,30 +113,29 @@ try {
       count: names.length,
       hasPickSound: typeof window.api?.settings?.pickSound === 'function',
       hasSoundData: typeof window.api?.settings?.soundData === 'function',
+      hasIdentityDelete: typeof window.api?.identity?.delete === 'function',
       hasIpcRenderer: 'ipcRenderer' in window,
     }
   })()`)
   record(
-    'preload exposes 33 channels without ipcRenderer',
-    preloadCheck.count === 33 &&
+    'preload exposes 34 channels without ipcRenderer',
+    preloadCheck.count === 34 &&
       preloadCheck.hasPickSound &&
       preloadCheck.hasSoundData &&
+      preloadCheck.hasIdentityDelete &&
       !preloadCheck.hasIpcRenderer,
     `count=${preloadCheck.count}`,
   )
 
-  // 2. Settings defaults, clamp, notifySoundPath rejection & known limitations.
+  // 2. Settings defaults, clamp, notifySoundPath rejection & no known limitations section.
   await openSettingsTab(handle.cdp)
   const initialUi = await handle.cdp.evaluate(`({
     bgValue: document.querySelector('[data-testid="input-poll-background"]')?.value,
-    limitations: document.querySelector('[data-testid="settings-known-limitations"]')?.textContent ?? '',
+    hasLimitations: document.querySelector('[data-testid="settings-known-limitations"]') !== null,
   })`)
   record(
-    'settings page shows pollBackgroundSeconds=60 default and known limitations',
-    initialUi.bgValue === '60' &&
-      initialUi.limitations.includes('专注助手') &&
-      initialUi.limitations.includes('完全退出') &&
-      initialUi.limitations.includes('Electron'),
+    'settings page shows pollBackgroundSeconds=60 default without known limitations',
+    initialUi.bgValue === '60' && initialUi.hasLimitations === false,
   )
 
   await handle.cdp.evaluate(`(() => {
@@ -265,7 +264,7 @@ try {
   const fallbackState = await waitFor(
     async () => {
       const res = await handle.cdp.evaluate(`({
-        selectVal: document.querySelector('[data-testid="select-notify-sound"]')?.value,
+        selectVal: document.querySelector('[data-testid="select-notify-sound"]')?.getAttribute('data-value'),
         notice: document.querySelector('[data-testid="sound-fallback-notice"]')?.textContent ?? '',
       })`)
       return res.selectVal === 'system' && res.notice.includes('回落为系统音效') ? res : null

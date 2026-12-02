@@ -250,6 +250,7 @@ type Result<T> = Ok<T> | Err;
 | `identity.create` | `{ emailAddress, displayName?, replyTo?, isDefault? }` | `SenderIdentity` |
 | `identity.setDefault` | `{ id }` | `SenderIdentity[]` |
 | `identity.update` | `{ id, displayName?, replyTo? }` | `SenderIdentity` |
+| `identity.delete` | `{ id }` | `SenderIdentity[]`（随 #14.7 落地，总计 34 条通道） |
 | `settings.get` | — | `AppSettings` |
 | `settings.set` | `{ patch: Partial<AppSettings>`（不含 `notifySoundPath`）`}` | `AppSettings` |
 | `settings.pickSound` | — | `{ filename } \| null`（用户取消返回 null；随 #14 落地，#12–#13 期间契约保持 31 条） |

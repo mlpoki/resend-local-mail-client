@@ -45,6 +45,7 @@ export const IPC_CHANNELS = [
   'identity.create',
   'identity.setDefault',
   'identity.update',
+  'identity.delete',
   'settings.get',
   'settings.set',
   'settings.pickSound',

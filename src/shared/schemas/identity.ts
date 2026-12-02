@@ -46,6 +46,11 @@ export const identityUpdateInput = z.strictObject({
   emailAddress: z.string().min(1).optional(),
 })
 
+export const identityDeleteInput = z.strictObject({
+  id: z.string().min(1),
+})
+
 export type IdentityCreateInput = z.infer<typeof identityCreateInput>
 export type IdentitySetDefaultInput = z.infer<typeof identitySetDefaultInput>
 export type IdentityUpdateInput = z.infer<typeof identityUpdateInput>
+export type IdentityDeleteInput = z.infer<typeof identityDeleteInput>

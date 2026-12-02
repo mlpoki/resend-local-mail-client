@@ -18,6 +18,7 @@ const emit = defineEmits<{
   (event: 'configure'): void
   (event: 'open-domains'): void
   (event: 'open', payload: { id: string }): void
+  (event: 'reply', payload: { id: string }): void
 }>()
 
 const mail = useMail()
@@ -37,6 +38,7 @@ const emptyTitle = computed(() =>
 )
 
 const showEmpty = computed(() => props.mailCount === null || props.mailCount === 0)
+const unreadOnScreen = computed(() => mail.rows.value.filter((row) => !row.isRead).length)
 </script>
 
 <template>
@@ -60,7 +62,18 @@ const showEmpty = computed(() => props.mailCount === null || props.mailCount ===
           </button>
         </span>
       </div>
-      <button type="button" class="m3-button m3-button--text" @click="emit('configure')">凭据设置</button>
+      <div class="head-actions">
+        <button
+          v-if="!showEmpty && unreadOnScreen > 0"
+          type="button"
+          class="m3-button m3-button--text"
+          data-testid="mail-mark-page-read"
+          @click="mail.markPageRead()"
+        >
+          把本页 {{ unreadOnScreen }} 封标为已读
+        </button>
+        <button type="button" class="m3-button m3-button--text" @click="emit('configure')">凭据设置</button>
+      </div>
     </header>
 
     <div
@@ -93,17 +106,28 @@ const showEmpty = computed(() => props.mailCount === null || props.mailCount ===
     </div>
 
     <div v-else class="mail" data-testid="inbox-has-mail">
-      <MailList @open="emit('open', $event)" />
+      <MailList @open="emit('open', $event)" @reply="emit('reply', $event)" />
     </div>
   </section>
 </template>
 
 <style scoped>
+.inbox.m3-workspace {
+  padding: 16px 22px 12px;
+}
+
 .head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
 }
 
 .head-left {
@@ -188,5 +212,5 @@ h2 {
 .empty-icon .app-icon { width: 25px; height: 25px; }
 .empty-title { margin: 0; font-size: 16px; font-weight: 600; }
 .empty-note { margin: 6px 0 0; color: var(--md-text-muted); }
-.mail { margin-top: 10px; }
+.mail { margin-top: 6px; }
 </style>

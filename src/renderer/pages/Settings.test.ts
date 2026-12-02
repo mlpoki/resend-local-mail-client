@@ -178,7 +178,7 @@ describe('Settings page', () => {
     await flush()
 
     expect(active.query('custom-sound-filename').textContent).toContain('tone.mp3')
-    expect(active.query<HTMLSelectElement>('select-notify-sound').value).toBe('custom')
+    expect(active.query('select-notify-sound').getAttribute('data-value')).toBe('custom')
 
     active.query('btn-preview-sound').click()
     await flush()
@@ -189,17 +189,14 @@ describe('Settings page', () => {
     active.query('btn-preview-sound').click()
     await flush()
 
-    expect(active.query<HTMLSelectElement>('select-notify-sound').value).toBe('system')
+    expect(active.query('select-notify-sound').getAttribute('data-value')).toBe('system')
     expect(active.queryMaybe('sound-fallback-notice')?.textContent).toContain('回落为系统音效')
   })
 
-  it('renders known limitations and emits configure-credentials when clicked', async () => {
+  it('omits known limitations and emits configure-credentials when clicked', async () => {
     active = await mountSettings()
 
-    const limitations = active.query('settings-known-limitations').textContent ?? ''
-    expect(limitations).toContain('专注助手')
-    expect(limitations).toContain('完全退出')
-    expect(limitations).toContain('Electron')
+    expect(active.queryMaybe('settings-known-limitations')).toBeNull()
 
     active.query('btn-reconfigure-credentials').click()
     await flush()
@@ -209,14 +206,17 @@ describe('Settings page', () => {
   it('reverts select back to system when switching to custom without a file and cancelling picker', async () => {
     active = await mountSettings({ pickResult: null, soundDataResult: null })
 
-    const select = active.query<HTMLSelectElement>('select-notify-sound')
-    expect(select.value).toBe('system')
+    const select = active.query('select-notify-sound')
+    expect(select.getAttribute('data-value')).toBe('system')
 
-    select.value = 'custom'
-    select.dispatchEvent(new Event('change'))
+    select.click()
+    await flush()
+    const customOption = document.body.querySelector('[data-option-value="custom"]') as HTMLButtonElement
+    expect(customOption).not.toBeNull()
+    customOption.click()
     await flush()
 
     expect(active.api.pickSound).toHaveBeenCalledTimes(1)
-    expect(select.value).toBe('system')
+    expect(select.getAttribute('data-value')).toBe('system')
   })
 })
