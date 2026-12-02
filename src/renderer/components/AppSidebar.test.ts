@@ -117,3 +117,84 @@ describe('AppSidebar resize and auto-collapse', () => {
     expect(localStorage.getItem('sidebarCollapsed')).toBe('false')
   })
 })
+
+describe('AppSidebar address section and more-addresses toggle', () => {
+  it('animates address section collapse and flips chevron direction on expand/collapse', async () => {
+    vi.resetModules()
+    const addresses = Array.from({ length: 6 }, (_, i) => ({
+      address: `addr${i + 1}@example.com`,
+      count: i + 1,
+      lastReceivedAt: '2026-12-01T10:00:00.000Z',
+    }))
+    vi.stubGlobal(
+      'window',
+      Object.assign(window, {
+        api: {
+          mail: {
+            list: vi.fn(async () => ({
+              ok: true,
+              data: { rows: [], nextCursor: null, total: 0, unreadTotal: 0 },
+            })),
+          },
+          address: {
+            list: vi.fn(async () => ({ ok: true, data: addresses })),
+          },
+        },
+      }),
+    )
+
+    const { useMail } = await import('../stores/mail')
+    const mail = useMail()
+    await mail.refreshAddresses()
+
+    const { default: Sidebar } = await import('./AppSidebar.vue')
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    const app = createApp({
+      render: () =>
+        h(Sidebar, {
+          view: 'inbox',
+          composeActive: false,
+          windowFocused: true,
+        }),
+    })
+    app.mount(root)
+    await flush()
+    cleanup = () => {
+      app.unmount()
+      root.remove()
+    }
+
+    const sectionToggle = root.querySelector('.address-section-toggle') as HTMLButtonElement
+    const sectionWrap = root.querySelector('[data-testid="address-collapse"]') as HTMLElement
+    expect(sectionWrap).not.toBeNull()
+    expect(sectionWrap.dataset['open']).toBe('true')
+    expect(sectionToggle.querySelector('.section-chevron')?.classList.contains('is-collapsed')).toBe(false)
+
+    sectionToggle.click()
+    await flush()
+    expect(sectionWrap.dataset['open']).toBe('false')
+    expect(sectionToggle.querySelector('.section-chevron')?.classList.contains('is-collapsed')).toBe(true)
+
+    sectionToggle.click()
+    await flush()
+    expect(sectionWrap.dataset['open']).toBe('true')
+
+    const moreBtn = root.querySelector('[data-testid="address-chips-toggle"]') as HTMLButtonElement
+    expect(moreBtn).not.toBeNull()
+    expect(moreBtn.querySelector('.more-chevron')).not.toBeNull()
+    expect(moreBtn.querySelector('.more-chevron')?.classList.contains('is-expanded')).toBe(false)
+    expect(root.querySelectorAll('[data-testid^="address-chip-"]')).toHaveLength(4)
+
+    moreBtn.click()
+    await flush()
+    expect(root.querySelectorAll('[data-testid^="address-chip-"]')).toHaveLength(6)
+    const collapseBtn = root.querySelector('[data-testid="address-chips-collapse"]') as HTMLButtonElement
+    expect(collapseBtn).not.toBeNull()
+    expect(collapseBtn.querySelector('.more-chevron')?.classList.contains('is-expanded')).toBe(true)
+
+    collapseBtn.click()
+    await flush()
+    expect(root.querySelectorAll('[data-testid^="address-chip-"]')).toHaveLength(4)
+  })
+})

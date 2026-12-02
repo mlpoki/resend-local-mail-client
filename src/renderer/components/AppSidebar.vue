@@ -206,6 +206,12 @@ function clearAddress(): void {
   if (collapsed.value) collapsedPopoverOpen.value = false
 }
 
+const showAddressMoreToggle = computed(
+  () =>
+    mail.addresses.value.length > SIDEBAR_ADDRESS_LIMIT &&
+    (chipsExpanded.value || chipSlice.value.toggleLabel !== null),
+)
+
 function expandAllAddresses(): void {
   chipsExpanded.value = true
 }
@@ -213,6 +219,11 @@ function expandAllAddresses(): void {
 function collapseAddresses(): void {
   chipsExpanded.value = false
   addressSearch.value = ''
+}
+
+function toggleAddressChips(): void {
+  if (chipsExpanded.value) collapseAddresses()
+  else expandAllAddresses()
 }
 
 function updatePillPosition(): void {
@@ -399,7 +410,11 @@ onBeforeUnmount(() => {
               :aria-expanded="addressesSectionOpen"
               @click="addressesSectionOpen = !addressesSectionOpen"
             >
-              <AppIcon :name="addressesSectionOpen ? 'chevronDown' : 'chevronRight'" />
+              <AppIcon
+                name="chevronDown"
+                class="section-chevron"
+                :class="{ 'is-collapsed': !addressesSectionOpen }"
+              />
               <span>收件地址 ({{ mail.addresses.value.length }})</span>
             </button>
             <button
@@ -413,58 +428,68 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <div v-if="addressesSectionOpen" class="address-list-wrap m3-fade-in">
-            <div v-if="chipsExpanded" class="address-search-box">
-              <AppIcon name="search" />
-              <input
-                v-model="addressSearch"
-                type="search"
-                class="address-search-input"
-                placeholder="筛选地址…"
-                aria-label="筛选收件地址"
-                data-testid="address-search"
-              />
+          <div
+            class="address-collapse"
+            data-testid="address-collapse"
+            :data-open="String(addressesSectionOpen)"
+            :aria-hidden="!addressesSectionOpen"
+          >
+            <div class="address-collapse-inner">
+              <div class="address-list-wrap">
+                <div class="address-search-collapse" :data-open="String(chipsExpanded)">
+                  <div class="address-search-collapse-inner">
+                    <div class="address-search-box">
+                      <AppIcon name="search" />
+                      <input
+                        v-model="addressSearch"
+                        type="search"
+                        class="address-search-input"
+                        placeholder="筛选地址…"
+                        aria-label="筛选收件地址"
+                        data-testid="address-search"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div class="address-list" :class="{ 'is-expanded': chipsExpanded }" data-testid="address-chips">
+                  <button
+                    v-for="entry in displayedAddresses"
+                    :key="entry.address"
+                    type="button"
+                    class="address-item"
+                    :data-active="mail.address.value === entry.address"
+                    :data-testid="`address-chip-${entry.address}`"
+                    :title="entry.address"
+                    @click="selectAddress(entry)"
+                    @contextmenu.prevent="openAddressMenu(entry, $event)"
+                  >
+                    <span class="address-name m3-mono">{{ entry.address }}</span>
+                    <span class="address-count">{{ entry.count }}</span>
+                  </button>
+
+                  <p v-if="displayedAddresses.length === 0" class="address-empty">
+                    没有匹配的地址
+                  </p>
+                </div>
+
+                <button
+                  v-if="showAddressMoreToggle"
+                  type="button"
+                  class="address-more-btn"
+                  :data-testid="chipsExpanded ? 'address-chips-collapse' : 'address-chips-toggle'"
+                  :aria-expanded="chipsExpanded"
+                  @click="toggleAddressChips"
+                >
+                  <span>{{ chipsExpanded ? '收起' : `更多地址 (+${chipSlice.hidden})` }}</span>
+                  <AppIcon
+                    name="chevronDown"
+                    class="more-chevron"
+                    :class="{ 'is-expanded': chipsExpanded }"
+                  />
+                </button>
+              </div>
             </div>
-
-            <div class="address-list" data-testid="address-chips">
-              <button
-                v-for="entry in displayedAddresses"
-                :key="entry.address"
-                type="button"
-                class="address-item"
-                :data-active="mail.address.value === entry.address"
-                :data-testid="`address-chip-${entry.address}`"
-                :title="entry.address"
-                @click="selectAddress(entry)"
-                @contextmenu.prevent="openAddressMenu(entry, $event)"
-              >
-                <span class="address-name m3-mono">{{ entry.address }}</span>
-                <span class="address-count">{{ entry.count }}</span>
-              </button>
-
-              <p v-if="displayedAddresses.length === 0" class="address-empty">
-                没有匹配的地址
-              </p>
-            </div>
-
-            <button
-              v-if="chipSlice.toggleLabel !== null"
-              type="button"
-              class="address-more-btn"
-              data-testid="address-chips-toggle"
-              @click="expandAllAddresses"
-            >
-              更多地址 (+{{ chipSlice.hidden }})
-            </button>
-            <button
-              v-else-if="chipsExpanded && mail.addresses.value.length > SIDEBAR_ADDRESS_LIMIT"
-              type="button"
-              class="address-more-btn"
-              data-testid="address-chips-collapse"
-              @click="collapseAddresses"
-            >
-              收起
-            </button>
           </div>
         </template>
 
@@ -844,6 +869,11 @@ onBeforeUnmount(() => {
 .address-section-toggle .app-icon {
   width: 14px;
   height: 14px;
+  transition: transform 220ms var(--md-motion-emphasized);
+}
+
+.section-chevron.is-collapsed {
+  transform: rotate(-90deg);
 }
 
 .address-clear-mini {
@@ -859,6 +889,37 @@ onBeforeUnmount(() => {
 
 .address-clear-mini:hover {
   background: color-mix(in srgb, var(--md-primary) 10%, transparent);
+}
+
+.address-collapse,
+.address-search-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    grid-template-rows 200ms var(--md-motion-exit),
+    opacity 160ms var(--md-motion-exit),
+    visibility 0ms linear 200ms;
+}
+
+.address-collapse[data-open='true'],
+.address-search-collapse[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    grid-template-rows 240ms var(--md-motion-emphasized),
+    opacity 200ms var(--md-motion-emphasized),
+    visibility 0ms linear 0ms;
+}
+
+.address-collapse-inner,
+.address-search-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
 }
 
 .address-list-wrap {
@@ -895,9 +956,14 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 2px;
-  max-height: 220px;
+  max-height: 140px;
   overflow-y: auto;
   overflow-x: hidden;
+  transition: max-height 240ms var(--md-motion-emphasized);
+}
+
+.address-list.is-expanded {
+  max-height: 240px;
 }
 
 .address-item {
@@ -918,6 +984,7 @@ onBeforeUnmount(() => {
   text-align: left;
   overflow: hidden;
   cursor: pointer;
+  animation: m3-fade-in 180ms var(--md-motion-emphasized);
 }
 
 .address-item:hover {
@@ -948,6 +1015,10 @@ onBeforeUnmount(() => {
 }
 
 .address-more-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   width: 100%;
   margin-top: 4px;
   padding: 4px 10px;
@@ -959,6 +1030,17 @@ onBeforeUnmount(() => {
   font-weight: 600;
   text-align: left;
   cursor: pointer;
+}
+
+.more-chevron {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  transition: transform 220ms var(--md-motion-emphasized);
+}
+
+.more-chevron.is-expanded {
+  transform: rotate(180deg);
 }
 
 .address-more-btn:hover {

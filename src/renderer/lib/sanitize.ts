@@ -112,6 +112,36 @@ function isAllowedImageSource(source: string): boolean {
   return /^(https?:|data:)/i.test(source.trim())
 }
 
+function parsePixelSize(value: string): number | null {
+  const match = /^(\d+(?:\.\d+)?)(?:px)?$/i.exec(value.trim())
+  return match === null ? null : Number(match[1])
+}
+
+/**
+ * Prevents fixed-dimension images (e.g. `style="width:1200px;height:630px"`) from
+ * squashing horizontally inside narrow mail containers where `max-width:100%` shrinks width
+ * while inline `height` stays pinned. Keeps `width:auto` logos and `<=2px` tracking pixels intact.
+ */
+function normaliseImageDimensions(image: HTMLImageElement): void {
+  const styleWidth = image.style.width.trim()
+  const styleHeight = image.style.height.trim()
+  const attrWidth = (image.getAttribute('width') ?? '').trim()
+  const attrHeight = (image.getAttribute('height') ?? '').trim()
+
+  const rawWidth = styleWidth.length > 0 ? styleWidth : attrWidth
+  const rawHeight = styleHeight.length > 0 ? styleHeight : attrHeight
+  if (rawWidth.length === 0 || rawHeight.length === 0) return
+  if (rawWidth.toLowerCase() === 'auto' || rawHeight.toLowerCase() === 'auto') return
+
+  const pxWidth = parsePixelSize(rawWidth)
+  const pxHeight = parsePixelSize(rawHeight)
+  if (pxWidth !== null && pxHeight !== null && pxWidth <= 2 && pxHeight <= 2) return
+
+  image.style.height = 'auto'
+  image.style.maxWidth = '100%'
+  image.removeAttribute('height')
+}
+
 /**
  * Rewrites `img` sources so remote (`http:`/`https:`) and inline (`data:`) images
  * load normally, unresolved `cid:` references show a placeholder, and unsafe schemes
@@ -126,7 +156,10 @@ function rewriteImages(root: ParentNode): void {
       image.removeAttribute('src')
       continue
     }
-    if (isAllowedImageSource(source)) continue
+    if (isAllowedImageSource(source)) {
+      normaliseImageDimensions(image)
+      continue
+    }
 
     if (/^cid:/i.test(source)) {
       image.setAttribute('src', UNRESOLVED_IMAGE_PLACEHOLDER)

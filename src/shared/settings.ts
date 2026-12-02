@@ -40,7 +40,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   notifyOnNewMail: true,
   notifyOnlyWhenHidden: true,
   notifySound: 'system',
-  autoDownloadAttachments: false,
+  autoDownloadAttachments: true,
 }
 
 /** Notification fallback notice shared by main-process notifier and renderer store. */

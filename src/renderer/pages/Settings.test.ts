@@ -233,11 +233,11 @@ describe('Settings page', () => {
     expect(syncIndex).toBe(attachmentsIndex + 1)
 
     const toggle = active.query<HTMLInputElement>('toggle-auto-download-attachments')
-    expect(toggle.checked).toBe(false)
-    toggle.checked = true
+    expect(toggle.checked).toBe(true)
+    toggle.checked = false
     toggle.dispatchEvent(new Event('change'))
     await flush()
 
-    expect(active.api.set).toHaveBeenLastCalledWith({ patch: { autoDownloadAttachments: true } })
+    expect(active.api.set).toHaveBeenLastCalledWith({ patch: { autoDownloadAttachments: false } })
   })
 })
