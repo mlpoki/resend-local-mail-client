@@ -301,3 +301,68 @@ describe('the handlers do no validation of their own', () => {
     expect(setFlags).not.toHaveBeenCalled()
   })
 })
+
+describe('trash lifecycle and address preferences through the router', () => {
+  it('soft-deletes, restores, and empties trash including attachment cleanup', async () => {
+    const database = freshDatabase('ipc-trash-lifecycle-')
+    seed(database, 3)
+    database
+      .prepare(
+        `INSERT INTO attachments
+           (id, email_id, resend_attachment_id, filename, local_path, download_status, created_at)
+         VALUES ('att-1', 'm0', 're-att-1', 'doc.pdf', 'C:/mock/doc.pdf', 'done', '2026-11-16T12:00:00.000Z')`,
+      )
+      .run()
+
+    const unlinkFile = vi.fn(async () => {})
+    const audit = createAuditWriter({ database })
+    const router = createIpcRouter(
+      {
+        ...createMailListHandlers({ database }),
+        ...createMailFlagHandlers({ repository: createMailRepository({ database }), audit, unlinkFile }),
+        ...createAddressHandlers({ database, audit }),
+      },
+      logger,
+    )
+
+    expect((await router('mail.softDelete', { id: 'm0' })).ok).toBe(true)
+    expect((await router('mail.softDelete', { id: 'm1' })).ok).toBe(true)
+    expect(listMail(database, { folder: 'trash' }).rows.map((row) => row.id)).toEqual(['m0', 'm1'])
+    expect(listMail(database, { folder: 'inbox' }).rows.map((row) => row.id)).toEqual(['m2'])
+
+    expect((await router('mail.restore', { id: 'm1' })).ok).toBe(true)
+    expect(listMail(database, { folder: 'trash' }).rows.map((row) => row.id)).toEqual(['m0'])
+    expect(listMail(database, { folder: 'inbox' }).rows.map((row) => row.id)).toEqual(['m1', 'm2'])
+
+    const emptied = await router('mail.emptyTrash')
+    expect(emptied).toEqual({ ok: true, data: { deletedCount: 1 } })
+    expect(unlinkFile).toHaveBeenCalledWith('C:/mock/doc.pdf')
+    expect(listMail(database, { folder: 'trash' }).rows).toEqual([])
+  })
+
+  it('persists address pin and hide preferences via address.setPreference', async () => {
+    const database = freshDatabase('ipc-address-pref-')
+    seed(database, 4) // a@inbox.test (m0,m2), b@inbox.test (m1,m3)
+
+    const router = routerFor(database)
+    const pinRes = await router('address.setPreference', {
+      address: 'b@inbox.test',
+      pinned: true,
+    })
+    expect(pinRes.ok).toBe(true)
+
+    const listed = await router('address.list')
+    expect(listed.ok).toBe(true)
+    if (!listed.ok) return
+    const items = listed.data as { address: string; pinnedAt?: string }[]
+    expect(items[0]?.address).toBe('b@inbox.test')
+    expect(typeof items[0]?.pinnedAt).toBe('string')
+
+    const hideRes = await router('address.setPreference', {
+      address: 'b@inbox.test',
+      hidden: true,
+    })
+    expect(hideRes.ok).toBe(true)
+    expect(listMail(database, { folder: 'inbox' }).rows.map((row) => row.id)).toEqual(['m0', 'm2'])
+  })
+})

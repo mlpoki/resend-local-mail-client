@@ -1,3 +1,4 @@
+import type { AddressSetPreferenceInput } from '../shared/schemas/address'
 import type { InvokeIpc } from '../shared/ipc'
 import type { CredentialSetInput } from '../shared/schemas/credential'
 import type { DomainCreateInput, DomainVerifyInput } from '../shared/schemas/domain'
@@ -55,6 +56,7 @@ export function createApi(invoke: InvokeIpc) {
     },
     address: {
       list: () => invoke('address.list'),
+      setPreference: (input: AddressSetPreferenceInput) => invoke('address.setPreference', input),
     },
     attachment: {
       download: (input: AttachmentDownloadInput) => invoke('attachment.download', input),

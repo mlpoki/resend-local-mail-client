@@ -81,4 +81,8 @@ export interface AddressSummary {
   count: number
   /** ISO timestamp of the newest live mail, or `null` if only deleted mail exists. */
   lastReceivedAt: string | null
+  /** ISO timestamp when this address was pinned; omitted when unpinned. */
+  pinnedAt?: string | null
+  /** True when the user hid this address; omitted when visible. */
+  hidden?: boolean
 }

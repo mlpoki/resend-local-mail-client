@@ -32,6 +32,7 @@ interface EmailRow {
   in_reply_to: string | null
   received_at: string
   sync_status: string
+  deleted_at: string | null
 }
 
 interface RecipientRow {
@@ -93,7 +94,7 @@ export function getMailDetail(database: MailDatabase, input: { id: string }): Ma
   const email = database
     .prepare(
       `SELECT id, thread_id, from_address, subject, text_body, html_body, headers_json,
-              message_id, in_reply_to, received_at, sync_status
+              message_id, in_reply_to, received_at, sync_status, deleted_at
          FROM received_emails
         WHERE id = ?`,
     )
@@ -142,6 +143,7 @@ export function getMailDetail(database: MailDatabase, input: { id: string }): Ma
     messageId: email.message_id,
     inReplyTo: email.in_reply_to,
     syncStatus: toSyncStatus(email.sync_status),
+    ...(email.deleted_at !== null ? { deletedAt: email.deleted_at } : {}),
   }
 }
 

@@ -61,6 +61,7 @@ describe('baseline schema', () => {
       .all() as { name: string }[]
 
     expect(tables.map((table) => table.name)).toEqual([
+      'address_preferences',
       'attachments',
       'audit_logs',
       'domains',
@@ -79,6 +80,7 @@ describe('baseline schema', () => {
   it('keeps the §4 column names and order for every table', () => {
     const database = freshDatabase()
     const expected: Record<string, string[]> = {
+      address_preferences: ['address', 'pinned_at', 'is_hidden', 'updated_at'],
       schema_meta: ['key', 'value'],
       settings: ['key', 'value'],
       domains: [
@@ -185,6 +187,7 @@ describe('baseline schema', () => {
     // Exact sets, not `arrayContaining`: an added or renamed index/trigger is a
     // schema deviation and must fail here.
     expect(namesOf('index')).toEqual([
+      'idx_address_preferences_hidden',
       'idx_attachments_email',
       'idx_outbound_status',
       'idx_received_at',

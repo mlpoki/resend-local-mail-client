@@ -15,6 +15,7 @@ import {
 import { senderLabel } from '../components/mail-list-format'
 import { callIpc, describeFailure } from '../lib/api'
 import { bridge } from '../lib/bridge'
+import { showToast } from '../stores/context-menu'
 import { useMail } from '../stores/mail'
 import { useSettings } from '../stores/settings'
 import type { MailAttachment, MailDetail } from '../../shared/schemas/mail-detail'
@@ -211,6 +212,24 @@ async function markRead(): Promise<void> {
   if (detail.value === null || detail.value.syncStatus === 'failed') return
   await store.setRead(detail.value.id, true)
 }
+
+async function moveToTrash(): Promise<void> {
+  if (detail.value === null) return
+  const outcome = await store.softDelete(detail.value.id)
+  if (outcome.ok) {
+    showToast('已移至回收站')
+    emit('close')
+  }
+}
+
+async function restoreFromTrash(): Promise<void> {
+  if (detail.value === null) return
+  const outcome = await store.restore(detail.value.id)
+  if (outcome.ok) {
+    showToast('已恢复邮件')
+    emit('close')
+  }
+}
 </script>
 
 <template>
@@ -249,6 +268,26 @@ async function markRead(): Promise<void> {
         >
           <AppIcon name="attachment" />
           {{ batchLoadingAttachments ? '加载中…' : '加载附件' }}
+        </button>
+        <button
+          v-if="detail.deletedAt"
+          type="button"
+          class="m3-button m3-button--text"
+          data-testid="detail-restore"
+          @click="restoreFromTrash"
+        >
+          <AppIcon name="restore" />
+          恢复邮件
+        </button>
+        <button
+          v-else
+          type="button"
+          class="m3-button m3-button--text detail-delete-btn"
+          data-testid="detail-delete"
+          @click="moveToTrash"
+        >
+          <AppIcon name="trash" />
+          删除
         </button>
       </div>
     </header>
@@ -431,6 +470,12 @@ async function markRead(): Promise<void> {
 .head-actions .m3-button {
   min-height: 34px;
   padding: 4px 14px;
+}
+.head-actions .detail-delete-btn {
+  color: var(--md-danger-text);
+}
+.head-actions .detail-delete-btn:hover {
+  background: var(--md-danger-bg);
 }
 .head .app-icon { width: 17px; height: 17px; }
 

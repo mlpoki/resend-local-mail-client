@@ -147,6 +147,12 @@ export interface MailRepository {
    * names.
    */
   setFlags(input: SetFlagsInput): void
+  /** Marks a mail as deleted (`deleted_at`), moving it to the trash folder. */
+  softDelete(id: string): void
+  /** Clears `deleted_at`, returning a trashed mail to its original live flags/folder. */
+  restore(id: string): void
+  /** Permanently removes all trashed mails and returns their downloaded attachment paths. */
+  emptyTrash(): { deletedCount: number; attachmentPaths: string[] }
   /**
    * The ids a normal watermark pass may stop on.
    *
@@ -306,6 +312,25 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
             is_starred = COALESCE(:isStarred, is_starred),
             is_archived = COALESCE(:isArchived, is_archived)
       WHERE id = :id`,
+  )
+  const softDeleteStatement = database.prepare(
+    `UPDATE received_emails
+        SET deleted_at = COALESCE(deleted_at, ?)
+      WHERE id = ?`,
+  )
+  const restoreStatement = database.prepare(
+    `UPDATE received_emails
+        SET deleted_at = NULL
+      WHERE id = ?`,
+  )
+  const trashedAttachmentPathsStatement = database.prepare(
+    `SELECT a.local_path
+       FROM attachments a
+       JOIN received_emails e ON e.id = a.email_id
+      WHERE e.deleted_at IS NOT NULL AND a.local_path IS NOT NULL`,
+  )
+  const emptyTrashStatement = database.prepare(
+    'DELETE FROM received_emails WHERE deleted_at IS NOT NULL',
   )
 
   function writeRecipients(
@@ -587,6 +612,44 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
         // and never in the renderer, which is the one place it would be both useless and
         // out of place.
         throw new AppErrorException('DATABASE_ERROR', 'Could not update the mail flags')
+      }
+    },
+
+    softDelete(id) {
+      try {
+        const result = softDeleteStatement.run(now().toISOString(), id)
+        if (result.changes === 0) {
+          throw new AppErrorException('RECEIVE_FAILED', `Mail not in the archive: ${id}`)
+        }
+      } catch (error) {
+        if (error instanceof AppErrorException) throw error
+        throw new AppErrorException('DATABASE_ERROR', 'Could not move the mail to trash')
+      }
+    },
+
+    restore(id) {
+      try {
+        const result = restoreStatement.run(id)
+        if (result.changes === 0) {
+          throw new AppErrorException('RECEIVE_FAILED', `Mail not in the archive: ${id}`)
+        }
+      } catch (error) {
+        if (error instanceof AppErrorException) throw error
+        throw new AppErrorException('DATABASE_ERROR', 'Could not restore the mail from trash')
+      }
+    },
+
+    emptyTrash() {
+      try {
+        return database.transaction(() => {
+          const rows = trashedAttachmentPathsStatement.all() as { local_path: string }[]
+          const attachmentPaths = rows.map((row) => row.local_path)
+          const result = emptyTrashStatement.run()
+          return { deletedCount: result.changes, attachmentPaths }
+        })()
+      } catch (error) {
+        if (error instanceof AppErrorException) throw error
+        throw new AppErrorException('DATABASE_ERROR', 'Could not empty trash')
       }
     },
   }

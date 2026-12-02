@@ -90,4 +90,6 @@ export interface MailDetail {
   messageId: string | null
   inReplyTo: string | null
   syncStatus: MailSyncStatus
+  /** ISO-8601 when soft-deleted; omitted for live mail. */
+  deletedAt?: string | null
 }

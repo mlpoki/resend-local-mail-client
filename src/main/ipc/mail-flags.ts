@@ -1,4 +1,4 @@
-import type { MailSetFlagsInput } from '../../shared/schemas/mail'
+import type { MailGetInput, MailSetFlagsInput } from '../../shared/schemas/mail'
 import { auditAction, type AuditWarnLogger, type AuditWriter } from '../core/audit'
 import type { MailRepository } from '../db/mail.repo'
 import type { IpcHandlerMap } from './registry'
@@ -33,10 +33,12 @@ export interface MailFlagHandlerDeps {
   /** The B-12 write path is audited, so it needs the writer. */
   audit?: AuditWriter
   logger?: AuditWarnLogger
+  /** Best-effort attachment file cleanup when emptying trash. */
+  unlinkFile?: (filePath: string) => Promise<void>
 }
 
 export function createMailFlagHandlers(deps: MailFlagHandlerDeps): IpcHandlerMap {
-  const { repository, audit, logger } = deps
+  const { repository, audit, logger, unlinkFile } = deps
 
   return {
     'mail.setFlags': (input): void => {
@@ -48,6 +50,45 @@ export function createMailFlagHandlers(deps: MailFlagHandlerDeps): IpcHandlerMap
         target: id,
         result: 'ok',
       })
+    },
+    'mail.softDelete': (input): void => {
+      const { id } = input as MailGetInput
+      repository.softDelete(id)
+      auditAction(audit, logger, {
+        action: 'mail.softDelete',
+        actor: 'user',
+        target: id,
+        result: 'ok',
+      })
+    },
+    'mail.restore': (input): void => {
+      const { id } = input as MailGetInput
+      repository.restore(id)
+      auditAction(audit, logger, {
+        action: 'mail.restore',
+        actor: 'user',
+        target: id,
+        result: 'ok',
+      })
+    },
+    'mail.emptyTrash': async (): Promise<{ deletedCount: number }> => {
+      const outcome = repository.emptyTrash()
+      if (unlinkFile !== undefined) {
+        for (const filePath of outcome.attachmentPaths) {
+          try {
+            await unlinkFile(filePath)
+          } catch {
+            // Best-effort cleanup of already-deleted or missing local files.
+          }
+        }
+      }
+      auditAction(audit, logger, {
+        action: 'mail.emptyTrash',
+        actor: 'user',
+        target: 'trash',
+        result: 'ok',
+      })
+      return { deletedCount: outcome.deletedCount }
     },
   }
 }

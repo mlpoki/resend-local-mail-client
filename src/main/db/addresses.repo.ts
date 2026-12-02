@@ -1,3 +1,5 @@
+import { AppErrorException } from '../../shared/errors'
+import type { AddressSetPreferenceInput } from '../../shared/schemas/address'
 import type { AddressSummary } from '../../shared/schemas/mail-types'
 import type { MailDatabase } from './index'
 
@@ -34,7 +36,7 @@ import type { MailDatabase } from './index'
  * cannot be opened is worse than a smaller one that can.
  */
 export interface AddressRepository {
-  /** Lists every address that has mail in the inbox, newest arrival first. */
+  /** Lists every address that has mail in the inbox, pinned newest first, then newest arrival. */
   list(): AddressSummary[]
 }
 
@@ -48,6 +50,14 @@ interface AddressRow {
   address: string
   count: number
   last_received_at: string
+  pinned_at: string | null
+  is_hidden: number
+}
+
+interface PreferenceRow {
+  address: string
+  pinned_at: string | null
+  is_hidden: number
 }
 
 /**
@@ -68,18 +78,21 @@ interface AddressRow {
 const ADDRESSES_SQL = `
   SELECT lower(r.address) AS address,
          COUNT(DISTINCT r.email_id) AS count,
-         MAX(e.received_at) AS last_received_at
+         MAX(e.received_at) AS last_received_at,
+         p.pinned_at AS pinned_at,
+         COALESCE(p.is_hidden, 0) AS is_hidden
     FROM email_recipients r
     JOIN received_emails e ON e.id = r.email_id
+    LEFT JOIN address_preferences p ON p.address = lower(r.address)
    WHERE e.deleted_at IS NULL
      AND e.is_archived = 0
      AND r.kind = 'to'
    GROUP BY lower(r.address)
-   ORDER BY last_received_at DESC, address ASC
+   ORDER BY (p.pinned_at IS NOT NULL) DESC, p.pinned_at DESC, last_received_at DESC, address ASC
 `
 
 /**
- * Lists every address with mail, newest arrival first.
+ * Lists every address with mail, newest pinned first, then newest arrival first.
  *
  * The trailing `address ASC` is the tiebreak, not decoration: two addresses can receive
  * mail in the same second, and without it the order would be whatever the scan produced —
@@ -91,5 +104,72 @@ export function listAddresses(database: MailDatabase): AddressSummary[] {
     address: row.address,
     count: row.count,
     lastReceivedAt: row.last_received_at,
+    ...(row.pinned_at !== null ? { pinnedAt: row.pinned_at } : {}),
+    ...(row.is_hidden === 1 ? { hidden: true } : {}),
   }))
+}
+
+/**
+ * Persists pin/hide preferences for a landing address.
+ *
+ * Multiple pins keep "后来者居上" ordering (`pinned_at DESC`): if `now` falls in the same
+ * millisecond as an existing pin, we bump by 1ms so rapid sequential pins remain strictly ordered.
+ */
+export function setAddressPreference(
+  database: MailDatabase,
+  input: AddressSetPreferenceInput,
+  now: () => Date = () => new Date(),
+): void {
+  const address = input.address.trim().toLowerCase()
+  if (address.length === 0) {
+    throw new AppErrorException('INVALID_ARGUMENT', 'Address cannot be empty')
+  }
+  if (input.pinned === undefined && input.hidden === undefined) {
+    throw new AppErrorException('INVALID_ARGUMENT', 'At least one preference field is required')
+  }
+
+  try {
+    database.transaction(() => {
+      const existing = database
+        .prepare('SELECT address, pinned_at, is_hidden FROM address_preferences WHERE address = ?')
+        .get(address) as PreferenceRow | undefined
+
+      const nowIso = now().toISOString()
+      let nextPinnedAt = existing?.pinned_at ?? null
+      if (input.pinned === true) {
+        const maxRow = database
+          .prepare('SELECT MAX(pinned_at) AS max_pinned FROM address_preferences')
+          .get() as { max_pinned: string | null } | undefined
+        const maxPinned = maxRow?.max_pinned ?? null
+        if (maxPinned !== null && nowIso <= maxPinned) {
+          nextPinnedAt = new Date(Date.parse(maxPinned) + 1).toISOString()
+        } else {
+          nextPinnedAt = nowIso
+        }
+      } else if (input.pinned === false) {
+        nextPinnedAt = null
+      }
+
+      const nextHidden =
+        input.hidden === undefined ? (existing?.is_hidden ?? 0) : input.hidden ? 1 : 0
+
+      if (nextPinnedAt === null && nextHidden === 0) {
+        database.prepare('DELETE FROM address_preferences WHERE address = ?').run(address)
+      } else {
+        database
+          .prepare(
+            `INSERT INTO address_preferences (address, pinned_at, is_hidden, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (address) DO UPDATE SET
+               pinned_at = excluded.pinned_at,
+               is_hidden = excluded.is_hidden,
+               updated_at = excluded.updated_at`,
+          )
+          .run(address, nextPinnedAt, nextHidden, nowIso)
+      }
+    })()
+  } catch (error) {
+    if (error instanceof AppErrorException) throw error
+    throw new AppErrorException('DATABASE_ERROR', 'Could not update address preference')
+  }
 }

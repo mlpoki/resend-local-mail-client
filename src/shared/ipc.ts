@@ -32,6 +32,7 @@ export const IPC_CHANNELS = [
   'mail.restore',
   'mail.emptyTrash',
   'address.list',
+  'address.setPreference',
   'attachment.download',
   'attachment.reveal',
   'outbound.draft',

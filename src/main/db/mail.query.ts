@@ -145,6 +145,16 @@ function buildClause(folder: MailFolder, address: string | null, query: string):
   const conditions = [folderPredicate(folder)]
   const params: Record<string, unknown> = {}
 
+  if (folder === 'inbox' || folder === 'unread' || folder === 'starred') {
+    conditions.push(
+      `NOT EXISTS (
+        SELECT 1 FROM email_recipients hr
+          JOIN address_preferences hp ON hp.address = lower(hr.address)
+         WHERE hr.email_id = e.id AND hr.kind = 'to' AND hp.is_hidden = 1
+      )`,
+    )
+  }
+
   if (address !== null) {
     // `EXISTS`, not a join: a mail can carry the same address under `to` and `cc` (two
     // recipient rows, one mail), and a join would list it twice. The subquery also uses

@@ -197,4 +197,153 @@ describe('AppSidebar address section and more-addresses toggle', () => {
     await flush()
     expect(root.querySelectorAll('[data-testid^="address-chip-"]')).toHaveLength(4)
   })
+
+  it('opens center address manager modal with 20/50/100 paging, search, and supports right-click pin/hide', async () => {
+    vi.resetModules()
+    const baseAddresses = Array.from({ length: 25 }, (_, i) => ({
+      address: `user${String(i + 1).padStart(2, '0')}@example.com`,
+      count: i + 1,
+      lastReceivedAt: '2026-12-01T10:00:00.000Z',
+    }))
+    let currentAddresses: Array<{
+      address: string
+      count: number
+      lastReceivedAt: string
+      pinnedAt?: string | null
+      hidden?: boolean
+    }> = baseAddresses.map((entry) => ({ ...entry }))
+
+    const setPreferenceMock = vi.fn(
+      async (input: { address: string; pinned?: boolean; hidden?: boolean }) => {
+        currentAddresses = currentAddresses.map((entry) => {
+          if (entry.address !== input.address) return entry
+          return {
+            ...entry,
+            ...(input.pinned === undefined
+              ? {}
+              : { pinnedAt: input.pinned ? '2026-12-02T10:00:00.000Z' : null }),
+            ...(input.hidden === undefined ? {} : { hidden: input.hidden }),
+          }
+        })
+        currentAddresses.sort((a, b) => {
+          const ap = Boolean(a.pinnedAt)
+          const bp = Boolean(b.pinnedAt)
+          if (ap !== bp) return bp ? 1 : -1
+          return 0
+        })
+        return { ok: true as const, data: undefined }
+      },
+    )
+
+    vi.stubGlobal(
+      'window',
+      Object.assign(window, {
+        api: {
+          mail: {
+            list: vi.fn(async () => ({
+              ok: true,
+              data: { rows: [], nextCursor: null, total: 0, unreadTotal: 0 },
+            })),
+          },
+          address: {
+            list: vi.fn(async () => ({ ok: true, data: currentAddresses })),
+            setPreference: setPreferenceMock,
+          },
+        },
+      }),
+    )
+
+    const { useMail } = await import('../stores/mail')
+    const { useContextMenu } = await import('../stores/context-menu')
+    const mail = useMail()
+    await mail.refreshAddresses()
+
+    const { default: Sidebar } = await import('./AppSidebar.vue')
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+    const app = createApp({
+      render: () =>
+        h(Sidebar, {
+          view: 'inbox',
+          composeActive: false,
+          windowFocused: true,
+        }),
+    })
+    app.mount(root)
+    await flush()
+    cleanup = () => {
+      app.unmount()
+      root.remove()
+    }
+
+    // Right-click the second address chip and verify pin / hide context menu actions.
+    const secondChip = root.querySelector('[data-testid="address-chip-user02@example.com"]') as HTMLButtonElement
+    expect(secondChip).not.toBeNull()
+    secondChip.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }))
+    await flush()
+
+    const ctx = useContextMenu()
+    const labels = ctx.state.value.items.filter((i) => i.type !== 'divider').map((i) => i.label)
+    expect(labels).toContain('置顶该地址')
+    expect(labels).toContain('隐藏该地址')
+
+    const pinAction = ctx.state.value.items.find((i) => i.type !== 'divider' && i.label === '置顶该地址')
+    if (pinAction && pinAction.type !== 'divider') await pinAction.action?.()
+    await flush()
+    expect(setPreferenceMock).toHaveBeenCalledWith({ address: 'user02@example.com', pinned: true })
+    const pinnedChip = root.querySelector('[data-testid="address-chip-user02@example.com"]') as HTMLElement
+    expect(pinnedChip.dataset['pinned']).toBe('true')
+
+    // Hide user02 and ensure sidebar drops it while hidden count increases.
+    secondChip.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }))
+    await flush()
+    const hideAction = ctx.state.value.items.find((i) => i.type !== 'divider' && i.label === '隐藏该地址')
+    if (hideAction && hideAction.type !== 'divider') await hideAction.action?.()
+    await flush()
+    expect(root.querySelector('[data-testid="address-chip-user02@example.com"]')).toBeNull()
+
+    // Open center address manager modal via the "···" button.
+    const openModalBtn = root.querySelector('[data-testid="address-modal-open"]') as HTMLButtonElement
+    expect(openModalBtn).not.toBeNull()
+    openModalBtn.click()
+    await flush()
+
+    const modal = document.body.querySelector('[data-testid="address-modal"]') as HTMLElement
+    expect(modal).not.toBeNull()
+    expect(modal.querySelectorAll('.addr-modal-row')).toHaveLength(20)
+    expect(modal.querySelector('[data-testid="address-modal-summary"]')?.textContent?.trim()).toBe(
+      '第 1–20 个 / 共 25 个',
+    )
+
+    // Hidden tab shows user02.
+    const hiddenTab = modal.querySelector('[data-testid="address-modal-tab-hidden"]') as HTMLButtonElement
+    hiddenTab.click()
+    await flush()
+    expect(modal.querySelector('[data-testid="address-modal-row-user02@example.com"]')).not.toBeNull()
+
+    // Switch back to all, switch page size to 50 and verify all 25 show on page 1.
+    ;(modal.querySelector('[data-testid="address-modal-tab-all"]') as HTMLButtonElement).click()
+    await flush()
+    const selectTrigger = modal.querySelector('[data-testid="address-modal-page-size"]') as HTMLButtonElement
+    selectTrigger.click()
+    await flush()
+    const option50 = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+      el.textContent?.includes('50 个'),
+    ) as HTMLElement
+    option50.click()
+    await flush()
+    expect(modal.querySelectorAll('.addr-modal-row')).toHaveLength(25)
+
+    // Search filters down cleanly.
+    const searchInput = modal.querySelector('[data-testid="address-modal-search"]') as HTMLInputElement
+    searchInput.value = 'user24'
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(modal.querySelectorAll('.addr-modal-row')).toHaveLength(1)
+
+    // Close via X button.
+    ;(modal.querySelector('[data-testid="address-modal-close"]') as HTMLButtonElement).click()
+    await flush()
+    expect(document.body.querySelector('[data-testid="address-modal"]')).toBeNull()
+  })
 })

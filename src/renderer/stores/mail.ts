@@ -356,6 +356,115 @@ function setArchived(id: string, isArchived: boolean): Promise<FlagOutcome> {
   return writeFlag(id, { isArchived })
 }
 
+/** Moves one mail to trash (`deleted_at`), updating the visible list optimistically. */
+async function softDelete(id: string): Promise<FlagOutcome> {
+  if (!window.api) return { ok: false, code: 'UNKNOWN_ERROR' }
+
+  const index = rows.value.findIndex((row) => row.id === id)
+  const previous = index === -1 ? undefined : rows.value[index]
+  const snapshot = { rows: rows.value, total: total.value, unread: unreadTotal.value }
+  actionError.value = null
+
+  if (previous !== undefined && folder.value !== 'trash') {
+    const nextRows = [...rows.value]
+    nextRows.splice(index, 1)
+    rows.value = nextRows
+    total.value = Math.max(0, snapshot.total - 1)
+    if (isUnread(previous)) {
+      unreadTotal.value = Math.max(0, snapshot.unread - 1)
+    }
+  }
+
+  try {
+    await callIpc<unknown>(() => bridge().mail.softDelete({ id }))
+    void refreshAddresses()
+    return { ok: true }
+  } catch (failure) {
+    rows.value = snapshot.rows
+    total.value = snapshot.total
+    unreadTotal.value = snapshot.unread
+    const code = failure instanceof IpcFailure ? failure.code : 'UNKNOWN_ERROR'
+    actionError.value =
+      failure instanceof IpcFailure ? describeCode(failure.code) : describeFailure(failure)
+    return { ok: false, code }
+  }
+}
+
+/** Restores one mail from trash (`deleted_at = NULL`). */
+async function restore(id: string): Promise<FlagOutcome> {
+  if (!window.api) return { ok: false, code: 'UNKNOWN_ERROR' }
+
+  const index = rows.value.findIndex((row) => row.id === id)
+  const previous = index === -1 ? undefined : rows.value[index]
+  const snapshot = { rows: rows.value, total: total.value, unread: unreadTotal.value }
+  actionError.value = null
+
+  if (previous !== undefined && folder.value === 'trash') {
+    const nextRows = [...rows.value]
+    nextRows.splice(index, 1)
+    rows.value = nextRows
+    total.value = Math.max(0, snapshot.total - 1)
+    if (isUnread(previous)) {
+      unreadTotal.value = Math.max(0, snapshot.unread - 1)
+    }
+  }
+
+  try {
+    await callIpc<unknown>(() => bridge().mail.restore({ id }))
+    void refreshAddresses()
+    return { ok: true }
+  } catch (failure) {
+    rows.value = snapshot.rows
+    total.value = snapshot.total
+    unreadTotal.value = snapshot.unread
+    const code = failure instanceof IpcFailure ? failure.code : 'UNKNOWN_ERROR'
+    actionError.value =
+      failure instanceof IpcFailure ? describeCode(failure.code) : describeFailure(failure)
+    return { ok: false, code }
+  }
+}
+
+/** Permanently removes all trashed mails and refreshes the trash view. */
+async function emptyTrash(): Promise<{ ok: boolean; deletedCount: number }> {
+  if (!window.api) return { ok: false, deletedCount: 0 }
+  actionError.value = null
+  try {
+    const result = await callIpc<{ deletedCount: number }>(() => bridge().mail.emptyTrash())
+    if (folder.value === 'trash') {
+      await refresh()
+    } else {
+      await refreshAddresses()
+    }
+    return { ok: true, deletedCount: result.deletedCount }
+  } catch (failure) {
+    actionError.value =
+      failure instanceof IpcFailure ? describeCode(failure.code) : describeFailure(failure)
+    return { ok: false, deletedCount: 0 }
+  }
+}
+
+/** Updates pin/hide preference for a landing address and refreshes both mail & addresses. */
+async function setAddressPreference(
+  targetAddress: string,
+  patch: { pinned?: boolean; hidden?: boolean },
+): Promise<FlagOutcome> {
+  if (!window.api) return { ok: false, code: 'UNKNOWN_ERROR' }
+  actionError.value = null
+  try {
+    await callIpc<unknown>(() => bridge().address.setPreference({ address: targetAddress, ...patch }))
+    if (patch.hidden === true && address.value === targetAddress) {
+      setAddress(null)
+    }
+    await refresh()
+    return { ok: true }
+  } catch (failure) {
+    const code = failure instanceof IpcFailure ? failure.code : 'UNKNOWN_ERROR'
+    actionError.value =
+      failure instanceof IpcFailure ? describeCode(failure.code) : describeFailure(failure)
+    return { ok: false, code }
+  }
+}
+
 /** Reads the address chips. Keeps the last good list on failure, for the same reason. */
 async function refreshAddresses(): Promise<void> {
   if (!window.api) return
@@ -503,6 +612,13 @@ export interface MailState {
   setRead(id: string, isRead: boolean): Promise<FlagOutcome>
   setStarred(id: string, isStarred: boolean): Promise<FlagOutcome>
   setArchived(id: string, isArchived: boolean): Promise<FlagOutcome>
+  softDelete(id: string): Promise<FlagOutcome>
+  restore(id: string): Promise<FlagOutcome>
+  emptyTrash(): Promise<{ ok: boolean; deletedCount: number }>
+  setAddressPreference(
+    targetAddress: string,
+    patch: { pinned?: boolean; hidden?: boolean },
+  ): Promise<FlagOutcome>
   markPageRead(): Promise<BulkOutcome>
 }
 
@@ -538,6 +654,10 @@ const state: MailState = {
   setRead,
   setStarred,
   setArchived,
+  softDelete,
+  restore,
+  emptyTrash,
+  setAddressPreference,
   markPageRead,
 }
 

@@ -431,7 +431,12 @@ describe('batch and auto attachment loading', () => {
 
     const group = harness.root.querySelector('.head-actions')
     const buttons = Array.from(group?.querySelectorAll('button') ?? []).map((btn) => btn.dataset['testid'])
-    expect(buttons).toEqual(['detail-reply', 'detail-mark-read', 'detail-load-attachments'])
+    expect(buttons).toEqual([
+      'detail-reply',
+      'detail-mark-read',
+      'detail-load-attachments',
+      'detail-delete',
+    ])
 
     await harness.click('detail-load-attachments')
     expect(harness.download).toHaveBeenCalledTimes(2)

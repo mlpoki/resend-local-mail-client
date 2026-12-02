@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanupDatabases, freshDatabase } from './temporary-database'
 import { inspectableStatements, listMail, MAX_PAGE_SIZE } from '../../src/main/db/mail.query'
-import { listAddresses } from '../../src/main/db/addresses.repo'
+import { listAddresses, setAddressPreference } from '../../src/main/db/addresses.repo'
 import { encodeCursor } from '../../src/main/db/cursor'
 import { AppErrorException } from '../../src/shared/errors'
 import type { MailDatabase } from '../../src/main/db'
@@ -160,6 +160,23 @@ describe('folder filters', () => {
     setFlags(database, 'm4', { deletedAt: '2026-11-16T11:00:00.000Z', archived: true, starred: true })
 
     expect(idsOf(listMail(database, { folder: 'trash' }))).toEqual(['m2', 'm4'])
+  })
+
+  it('excludes hidden address mails from inbox, unread, and starred while keeping archived and trash', async () => {
+    const database = freshDatabase('mail-query-hidden-addr-')
+    seed(database) // m0,m2,m4,m6 -> a@inbox.test; m1,m3,m5 -> b@inbox.test
+    setFlags(database, 'm0', { starred: true })
+    setFlags(database, 'm1', { starred: true })
+    setFlags(database, 'm2', { archived: true })
+    setFlags(database, 'm4', { deletedAt: '2026-11-16T12:00:00.000Z' })
+
+    setAddressPreference(database, { address: 'a@inbox.test', hidden: true })
+
+    expect(idsOf(listMail(database, { folder: 'inbox' }))).toEqual(['m1', 'm3', 'm5'])
+    expect(idsOf(listMail(database, { folder: 'unread' }))).toEqual(['m1', 'm3', 'm5'])
+    expect(idsOf(listMail(database, { folder: 'starred' }))).toEqual(['m1'])
+    expect(idsOf(listMail(database, { folder: 'archived' }))).toEqual(['m2'])
+    expect(idsOf(listMail(database, { folder: 'trash' }))).toEqual(['m4'])
   })
 
   it('never shows a deleted row in the inbox, and a deleted row is not a hole in paging', async () => {

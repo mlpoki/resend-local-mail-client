@@ -41,6 +41,10 @@ export type AuditAction =
    * because the row says `mail.setFlags`.
    */
   | 'mail.setFlags'
+  | 'mail.softDelete'
+  | 'mail.restore'
+  | 'mail.emptyTrash'
+  | 'address.setPreference'
   /**
    * A sender-identity write (`identity.create` / `update` / `setDefault` / `delete`).
    *

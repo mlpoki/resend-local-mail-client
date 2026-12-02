@@ -1,5 +1,6 @@
 import type { Migration } from '../migrate'
 import { baselineMigration } from './0001_baseline'
+import { addressPreferencesMigration } from './0002_address_preferences'
 
 /**
  * Every migration, in apply order.
@@ -8,4 +9,7 @@ import { baselineMigration } from './0001_baseline'
  * here instead of an edit to the newest migration. The ids double as the
  * `schema_meta` ledger order, and `runMigrations` applies them in array order.
  */
-export const MIGRATIONS: readonly Migration[] = [baselineMigration]
+export const MIGRATIONS: readonly Migration[] = [
+  baselineMigration,
+  addressPreferencesMigration,
+]

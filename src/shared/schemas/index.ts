@@ -9,7 +9,7 @@ import {
   mailListInput,
   mailSetFlagsInput,
 } from './mail'
-import { addressListInput } from './address'
+import { addressListInput, addressSetPreferenceInput } from './address'
 import { attachmentDownloadInput, attachmentRevealInput } from './attachment'
 import { mailOpenLinkInput } from './link'
 import {
@@ -50,6 +50,7 @@ export const CHANNEL_INPUT_SCHEMAS: Record<IpcChannel, ZodType> = {
   'mail.restore': mailGetInput,
   'mail.emptyTrash': noInput,
   'address.list': addressListInput,
+  'address.setPreference': addressSetPreferenceInput,
   'attachment.download': attachmentDownloadInput,
   'attachment.reveal': attachmentRevealInput,
   'outbound.draft': outboundDraftInput,

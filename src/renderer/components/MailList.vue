@@ -10,7 +10,7 @@ import {
   senderLabel,
   syncBadge,
 } from './mail-list-format'
-import { copyText, openContextMenu } from '../stores/context-menu'
+import { copyText, openContextMenu, showToast } from '../stores/context-menu'
 import { MAIL_PAGE_SIZES, useMail, type MailPageSize, type MailRow } from '../stores/mail'
 import { useSync } from '../stores/sync'
 
@@ -89,6 +89,18 @@ async function toggleArchive(row: MailRow, event: Event): Promise<void> {
   await store.setArchived(row.id, !row.isArchived)
 }
 
+async function moveToTrash(row: MailRow, event: Event): Promise<void> {
+  event.stopPropagation()
+  const outcome = await store.softDelete(row.id)
+  if (outcome.ok) showToast('已移至回收站')
+}
+
+async function restoreRow(row: MailRow, event: Event): Promise<void> {
+  event.stopPropagation()
+  const outcome = await store.restore(row.id)
+  if (outcome.ok) showToast('已恢复邮件')
+}
+
 const showingEmpty = computed(() => store.loaded.value && store.rows.value.length === 0)
 
 const rangeStart = computed(() => {
@@ -157,6 +169,43 @@ async function onPageSizeChange(value: string | number): Promise<void> {
 }
 
 function openRowMenu(row: MailRow, event: MouseEvent): void {
+  const isTrash = store.folder.value === 'trash'
+  if (isTrash) {
+    openContextMenu(event, [
+      {
+        label: '打开邮件',
+        icon: 'mailOpen',
+        action: () => open(row),
+      },
+      {
+        label: '恢复邮件',
+        icon: 'restore',
+        action: async () => {
+          const outcome = await store.restore(row.id)
+          if (outcome.ok) showToast('已恢复邮件')
+        },
+      },
+      { type: 'divider' },
+      {
+        label: '复制',
+        icon: 'copy',
+        children: [
+          {
+            label: '复制发件人地址',
+            icon: 'copy',
+            action: () => copyText(row.from, '已复制发件人地址'),
+          },
+          {
+            label: '复制邮件主题',
+            icon: 'copy',
+            action: () => copyText(row.subject || '（无主题）', '已复制邮件主题'),
+          },
+        ],
+      },
+    ])
+    return
+  }
+
   openContextMenu(event, [
     {
       label: '打开邮件',
@@ -199,6 +248,16 @@ function openRowMenu(row: MailRow, event: MouseEvent): void {
           action: () => copyText(row.subject || '（无主题）', '已复制邮件主题'),
         },
       ],
+    },
+    { type: 'divider' },
+    {
+      label: '移至回收站',
+      icon: 'trash',
+      danger: true,
+      action: async () => {
+        const outcome = await store.softDelete(row.id)
+        if (outcome.ok) showToast('已移至回收站')
+      },
     },
   ])
 }
@@ -305,29 +364,53 @@ function onRowFocus(index: number): void {
         </span>
 
         <span class="row-actions">
-          <button
-            type="button"
-            class="icon star m3-button m3-button--text"
-            :aria-pressed="row.isStarred"
-            :data-active="row.isStarred"
-            :title="row.isStarred ? '取消星标' : '加星标'"
-            :aria-label="row.isStarred ? '取消星标' : '加星标'"
-            :data-testid="`star-${row.id}`"
-            @click="toggleStar(row, $event)"
-          >
-            <AppIcon name="star" />
-          </button>
-          <button
-            type="button"
-            class="icon archive m3-button m3-button--text"
-            :data-active="row.isArchived"
-            :title="row.isArchived ? '取消归档' : '归档'"
-            :aria-label="row.isArchived ? '取消归档' : '归档'"
-            :data-testid="`archive-${row.id}`"
-            @click="toggleArchive(row, $event)"
-          >
-            <AppIcon name="archive" />
-          </button>
+          <template v-if="store.folder.value === 'trash'">
+            <button
+              type="button"
+              class="icon restore m3-button m3-button--text"
+              title="恢复邮件"
+              aria-label="恢复邮件"
+              :data-testid="`restore-${row.id}`"
+              @click="restoreRow(row, $event)"
+            >
+              <AppIcon name="restore" />
+            </button>
+          </template>
+          <template v-else>
+            <button
+              type="button"
+              class="icon star m3-button m3-button--text"
+              :aria-pressed="row.isStarred"
+              :data-active="row.isStarred"
+              :title="row.isStarred ? '取消星标' : '加星标'"
+              :aria-label="row.isStarred ? '取消星标' : '加星标'"
+              :data-testid="`star-${row.id}`"
+              @click="toggleStar(row, $event)"
+            >
+              <AppIcon name="star" />
+            </button>
+            <button
+              type="button"
+              class="icon archive m3-button m3-button--text"
+              :data-active="row.isArchived"
+              :title="row.isArchived ? '取消归档' : '归档'"
+              :aria-label="row.isArchived ? '取消归档' : '归档'"
+              :data-testid="`archive-${row.id}`"
+              @click="toggleArchive(row, $event)"
+            >
+              <AppIcon name="archive" />
+            </button>
+            <button
+              type="button"
+              class="icon trash m3-button m3-button--text"
+              title="移至回收站"
+              aria-label="移至回收站"
+              :data-testid="`trash-${row.id}`"
+              @click="moveToTrash(row, $event)"
+            >
+              <AppIcon name="trash" />
+            </button>
+          </template>
         </span>
       </li>
     </ol>
@@ -596,6 +679,14 @@ function onRowFocus(index: number): void {
 }
 
 .archive[data-active='true'] {
+  color: var(--md-primary);
+}
+
+.trash:hover {
+  color: var(--md-danger-text);
+}
+
+.restore:hover {
   color: var(--md-primary);
 }
 

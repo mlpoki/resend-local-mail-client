@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { MailFolder } from '../../shared/schemas/mail'
+import AddressManagerModal from './AddressManagerModal.vue'
 import AppIcon from './AppIcon.vue'
 import SyncStatus from './SyncStatus.vue'
 import { FOLDER_TABS, SIDEBAR_ADDRESS_LIMIT, visibleChips } from './mail-list-format'
-import { copyText, openContextMenu } from '../stores/context-menu'
+import { copyText, openContextMenu, showToast } from '../stores/context-menu'
 import { useMail, type AddressEntry } from '../stores/mail'
 
 type AppView = 'inbox' | 'outbound' | 'domains' | 'identities' | 'settings'
@@ -73,10 +74,12 @@ const addressesSectionOpen = ref(true)
 const chipsExpanded = ref(false)
 const addressSearch = ref('')
 const collapsedPopoverOpen = ref(false)
+const addressManagerOpen = ref(false)
 
 const sidebarRef = ref<HTMLElement | null>(null)
 const navRef = ref<HTMLElement | null>(null)
 const popoverWrapRef = ref<HTMLElement | null>(null)
+const addressSectionRef = ref<HTMLElement | null>(null)
 const pillTop = ref(0)
 const pillHeight = ref(0)
 const pillVisible = ref(false)
@@ -91,21 +94,31 @@ const activeNavKey = computed<string | null>(() => {
   return `tab-${props.view}`
 })
 
-const chipSlice = computed(() =>
-  visibleChips(mail.addresses.value, mail.address.value, chipsExpanded.value, SIDEBAR_ADDRESS_LIMIT),
+const visibleAddresses = computed(() =>
+  mail.addresses.value.filter((entry) => !entry.hidden),
 )
 
-const displayedAddresses = computed(() => {
-  if (!chipsExpanded.value) return chipSlice.value.shown
+const primaryChipSlice = computed(() =>
+  visibleChips(visibleAddresses.value, mail.address.value, false, SIDEBAR_ADDRESS_LIMIT),
+)
+
+const hasAddressSearch = computed(() => chipsExpanded.value && addressSearch.value.trim().length > 0)
+
+const extraAddresses = computed(() => {
+  const primarySet = new Set(primaryChipSlice.value.shown.map((entry) => entry.address))
+  return visibleAddresses.value.filter((entry) => !primarySet.has(entry.address))
+})
+
+const searchMatchedAddresses = computed(() => {
   const keyword = addressSearch.value.trim().toLowerCase()
-  if (keyword.length === 0) return mail.addresses.value
-  return mail.addresses.value.filter((entry) => entry.address.toLowerCase().includes(keyword))
+  if (keyword.length === 0) return visibleAddresses.value
+  return visibleAddresses.value.filter((entry) => entry.address.toLowerCase().includes(keyword))
 })
 
 const popoverAddresses = computed(() => {
   const keyword = addressSearch.value.trim().toLowerCase()
-  if (keyword.length === 0) return mail.addresses.value
-  return mail.addresses.value.filter((entry) => entry.address.toLowerCase().includes(keyword))
+  if (keyword.length === 0) return visibleAddresses.value
+  return visibleAddresses.value.filter((entry) => entry.address.toLowerCase().includes(keyword))
 })
 
 function onResizeStart(event: PointerEvent): void {
@@ -184,14 +197,41 @@ function selectAddress(entry: AddressEntry): void {
   if (collapsed.value) collapsedPopoverOpen.value = false
 }
 
+async function togglePinAddress(entry: AddressEntry): Promise<void> {
+  const nextPinned = !entry.pinnedAt
+  const outcome = await mail.setAddressPreference(entry.address, { pinned: nextPinned })
+  if (outcome.ok) showToast(nextPinned ? '已置顶该地址' : '已取消置顶')
+}
+
+async function toggleHideAddress(entry: AddressEntry): Promise<void> {
+  const nextHidden = !entry.hidden
+  const outcome = await mail.setAddressPreference(entry.address, { hidden: nextHidden })
+  if (outcome.ok) showToast(nextHidden ? '已隐藏该地址' : '已取消隐藏')
+}
+
 function openAddressMenu(entry: AddressEntry, event: MouseEvent): void {
   const isSelected = mail.address.value === entry.address
   openContextMenu(event, [
+    ...(!entry.hidden
+      ? [
+          {
+            label: isSelected ? '取消筛选' : '按此地址筛选',
+            icon: 'filter' as const,
+            action: () => selectAddress(entry),
+          },
+        ]
+      : []),
     {
-      label: isSelected ? '取消筛选' : '按此地址筛选',
-      icon: 'filter',
-      action: () => selectAddress(entry),
+      label: entry.pinnedAt ? '取消置顶' : '置顶该地址',
+      icon: 'pin',
+      action: () => togglePinAddress(entry),
     },
+    {
+      label: entry.hidden ? '取消隐藏' : '隐藏该地址',
+      icon: entry.hidden ? 'eye' : 'eyeOff',
+      action: () => toggleHideAddress(entry),
+    },
+    { type: 'divider' },
     {
       label: '复制收件地址',
       icon: 'copy',
@@ -208,8 +248,8 @@ function clearAddress(): void {
 
 const showAddressMoreToggle = computed(
   () =>
-    mail.addresses.value.length > SIDEBAR_ADDRESS_LIMIT &&
-    (chipsExpanded.value || chipSlice.value.toggleLabel !== null),
+    visibleAddresses.value.length > SIDEBAR_ADDRESS_LIMIT &&
+    (chipsExpanded.value || primaryChipSlice.value.toggleLabel !== null),
 )
 
 function expandAllAddresses(): void {
@@ -224,6 +264,63 @@ function collapseAddresses(): void {
 function toggleAddressChips(): void {
   if (chipsExpanded.value) collapseAddresses()
   else expandAllAddresses()
+}
+
+function getAddressModalOriginRect(): DOMRect | null {
+  return addressSectionRef.value?.getBoundingClientRect() ?? null
+}
+
+function openAddressManagerModal(): void {
+  collapsedPopoverOpen.value = false
+  addressManagerOpen.value = true
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
+}
+
+function onExtraEnter(element: Element, done: () => void): void {
+  if (!(element instanceof HTMLElement) || typeof element.animate !== 'function' || prefersReducedMotion()) {
+    done()
+    return
+  }
+  const height = element.scrollHeight
+  element.style.overflow = 'hidden'
+  const anim = element.animate(
+    [
+      { height: '0px', opacity: 0, transform: 'translateY(-6px)' },
+      { height: `${String(height)}px`, opacity: 1, transform: 'translateY(0)' },
+    ],
+    { duration: 220, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+  )
+  const finish = () => {
+    element.style.overflow = ''
+    done()
+  }
+  anim.onfinish = finish
+  anim.oncancel = finish
+}
+
+function onExtraLeave(element: Element, done: () => void): void {
+  if (!(element instanceof HTMLElement) || typeof element.animate !== 'function' || prefersReducedMotion()) {
+    done()
+    return
+  }
+  const height = element.scrollHeight
+  element.style.overflow = 'hidden'
+  const anim = element.animate(
+    [
+      { height: `${String(height)}px`, opacity: 1, transform: 'translateY(0)' },
+      { height: '0px', opacity: 0, transform: 'translateY(-6px)' },
+    ],
+    { duration: 200, easing: 'cubic-bezier(0.3, 0, 0.8, 0.15)', fill: 'forwards' },
+  )
+  anim.onfinish = () => done()
+  anim.oncancel = () => done()
 }
 
 function updatePillPosition(): void {
@@ -256,7 +353,7 @@ function schedulePillUpdate(): void {
 }
 
 watch(
-  [activeNavKey, collapsed, addressesSectionOpen, chipsExpanded, () => mail.addresses.value.length],
+  [activeNavKey, collapsed, addressesSectionOpen, chipsExpanded, () => visibleAddresses.value.length],
   schedulePillUpdate,
   { immediate: true },
 )
@@ -401,7 +498,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- Catch-all address drawer inside sidebar -->
-      <div v-if="mail.addresses.value.length > 0" class="address-section">
+      <div v-if="mail.addresses.value.length > 0" ref="addressSectionRef" class="address-section">
         <template v-if="!collapsed">
           <div class="address-head-row">
             <button
@@ -415,17 +512,29 @@ onBeforeUnmount(() => {
                 class="section-chevron"
                 :class="{ 'is-collapsed': !addressesSectionOpen }"
               />
-              <span>收件地址 ({{ mail.addresses.value.length }})</span>
+              <span>收件地址 ({{ visibleAddresses.length }})</span>
             </button>
-            <button
-              v-if="mail.address.value !== null"
-              type="button"
-              class="address-clear-mini"
-              data-testid="address-clear"
-              @click="clearAddress"
-            >
-              全部地址
-            </button>
+            <div class="address-head-actions">
+              <button
+                v-if="mail.address.value !== null"
+                type="button"
+                class="address-clear-mini"
+                data-testid="address-clear"
+                @click="clearAddress"
+              >
+                全部地址
+              </button>
+              <button
+                type="button"
+                class="address-modal-btn"
+                data-testid="address-modal-open"
+                title="查看全部收件地址"
+                aria-label="查看全部收件地址"
+                @click="openAddressManagerModal"
+              >
+                <AppIcon name="moreHorizontal" />
+              </button>
+            </div>
           </div>
 
           <div
@@ -453,24 +562,72 @@ onBeforeUnmount(() => {
                 </div>
 
                 <div class="address-list" :class="{ 'is-expanded': chipsExpanded }" data-testid="address-chips">
-                  <button
-                    v-for="entry in displayedAddresses"
-                    :key="entry.address"
-                    type="button"
-                    class="address-item"
-                    :data-active="mail.address.value === entry.address"
-                    :data-testid="`address-chip-${entry.address}`"
-                    :title="entry.address"
-                    @click="selectAddress(entry)"
-                    @contextmenu.prevent="openAddressMenu(entry, $event)"
-                  >
-                    <span class="address-name m3-mono">{{ entry.address }}</span>
-                    <span class="address-count">{{ entry.count }}</span>
-                  </button>
+                  <template v-if="hasAddressSearch">
+                    <button
+                      v-for="entry in searchMatchedAddresses"
+                      :key="entry.address"
+                      type="button"
+                      class="address-item"
+                      :data-active="mail.address.value === entry.address"
+                      :data-pinned="Boolean(entry.pinnedAt)"
+                      :data-testid="`address-chip-${entry.address}`"
+                      :title="entry.address"
+                      @click="selectAddress(entry)"
+                      @contextmenu.prevent="openAddressMenu(entry, $event)"
+                    >
+                      <span class="address-name m3-mono">{{ entry.address }}</span>
+                      <AppIcon v-if="entry.pinnedAt" name="pin" class="address-pin-icon" />
+                      <span class="address-count">{{ entry.count }}</span>
+                    </button>
 
-                  <p v-if="displayedAddresses.length === 0" class="address-empty">
-                    没有匹配的地址
-                  </p>
+                    <p v-if="searchMatchedAddresses.length === 0" class="address-empty">
+                      没有匹配的地址
+                    </p>
+                  </template>
+
+                  <template v-else>
+                    <button
+                      v-for="entry in primaryChipSlice.shown"
+                      :key="entry.address"
+                      type="button"
+                      class="address-item"
+                      :data-active="mail.address.value === entry.address"
+                      :data-pinned="Boolean(entry.pinnedAt)"
+                      :data-testid="`address-chip-${entry.address}`"
+                      :title="entry.address"
+                      @click="selectAddress(entry)"
+                      @contextmenu.prevent="openAddressMenu(entry, $event)"
+                    >
+                      <span class="address-name m3-mono">{{ entry.address }}</span>
+                      <AppIcon v-if="entry.pinnedAt" name="pin" class="address-pin-icon" />
+                      <span class="address-count">{{ entry.count }}</span>
+                    </button>
+
+                    <Transition :css="false" @enter="onExtraEnter" @leave="onExtraLeave">
+                      <div v-if="chipsExpanded && extraAddresses.length > 0" class="address-extra-group">
+                        <button
+                          v-for="entry in extraAddresses"
+                          :key="entry.address"
+                          type="button"
+                          class="address-item"
+                          :data-active="mail.address.value === entry.address"
+                          :data-pinned="Boolean(entry.pinnedAt)"
+                          :data-testid="`address-chip-${entry.address}`"
+                          :title="entry.address"
+                          @click="selectAddress(entry)"
+                          @contextmenu.prevent="openAddressMenu(entry, $event)"
+                        >
+                          <span class="address-name m3-mono">{{ entry.address }}</span>
+                          <AppIcon v-if="entry.pinnedAt" name="pin" class="address-pin-icon" />
+                          <span class="address-count">{{ entry.count }}</span>
+                        </button>
+                      </div>
+                    </Transition>
+
+                    <p v-if="visibleAddresses.length === 0" class="address-empty">
+                      地址均已隐藏，点击右上角「···」管理
+                    </p>
+                  </template>
                 </div>
 
                 <button
@@ -481,7 +638,7 @@ onBeforeUnmount(() => {
                   :aria-expanded="chipsExpanded"
                   @click="toggleAddressChips"
                 >
-                  <span>{{ chipsExpanded ? '收起' : `更多地址 (+${chipSlice.hidden})` }}</span>
+                  <span>{{ chipsExpanded ? '收起' : `更多地址 (+${primaryChipSlice.hidden})` }}</span>
                   <AppIcon
                     name="chevronDown"
                     class="more-chevron"
@@ -508,16 +665,27 @@ onBeforeUnmount(() => {
           <Transition name="m3-popover">
             <div v-if="collapsedPopoverOpen" class="collapsed-address-popover">
               <div class="popover-head">
-                <strong>收件地址 ({{ mail.addresses.value.length }})</strong>
-                <button
-                  v-if="mail.address.value !== null"
-                  type="button"
-                  class="address-clear-mini"
-                  data-testid="address-clear"
-                  @click="clearAddress"
-                >
-                  全部地址
-                </button>
+                <strong>收件地址 ({{ visibleAddresses.length }})</strong>
+                <div class="address-head-actions">
+                  <button
+                    v-if="mail.address.value !== null"
+                    type="button"
+                    class="address-clear-mini"
+                    data-testid="address-clear"
+                    @click="clearAddress"
+                  >
+                    全部地址
+                  </button>
+                  <button
+                    type="button"
+                    class="address-modal-btn"
+                    title="查看全部收件地址"
+                    aria-label="查看全部收件地址"
+                    @click="openAddressManagerModal"
+                  >
+                    <AppIcon name="moreHorizontal" />
+                  </button>
+                </div>
               </div>
               <div class="address-search-box">
                 <AppIcon name="search" />
@@ -536,12 +704,14 @@ onBeforeUnmount(() => {
                   type="button"
                   class="address-item"
                   :data-active="mail.address.value === entry.address"
+                  :data-pinned="Boolean(entry.pinnedAt)"
                   :data-testid="`address-chip-${entry.address}`"
                   :title="entry.address"
                   @click="selectAddress(entry)"
                   @contextmenu.prevent="openAddressMenu(entry, $event)"
                 >
                   <span class="address-name m3-mono">{{ entry.address }}</span>
+                  <AppIcon v-if="entry.pinnedAt" name="pin" class="address-pin-icon" />
                   <span class="address-count">{{ entry.count }}</span>
                 </button>
               </div>
@@ -613,6 +783,18 @@ onBeforeUnmount(() => {
       @pointerdown="onResizeStart"
       @dblclick="onResizeDoubleClick"
     ></div>
+
+    <AddressManagerModal
+      :open="addressManagerOpen"
+      :get-origin-rect="getAddressModalOriginRect"
+      :addresses="mail.addresses.value"
+      :active-address="mail.address.value"
+      @close="addressManagerOpen = false"
+      @select="selectAddress"
+      @toggle-pin="togglePinAddress"
+      @toggle-hide="toggleHideAddress"
+      @context-menu="openAddressMenu"
+    />
   </aside>
 </template>
 
@@ -852,6 +1034,37 @@ onBeforeUnmount(() => {
   padding: 0 4px;
 }
 
+.address-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.address-modal-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--md-text-muted);
+  cursor: pointer;
+  transition: background-color var(--md-motion-state), color var(--md-motion-state);
+}
+
+.address-modal-btn .app-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.address-modal-btn:hover {
+  background: color-mix(in srgb, var(--md-text-primary) 7%, transparent);
+  color: var(--md-text-primary);
+}
+
 .address-section-toggle {
   display: inline-flex;
   align-items: center;
@@ -966,6 +1179,12 @@ onBeforeUnmount(() => {
   max-height: 240px;
 }
 
+.address-extra-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
 .address-item {
   display: flex;
   align-items: center;
@@ -976,7 +1195,7 @@ onBeforeUnmount(() => {
   max-width: 100%;
   min-height: 28px;
   padding: 3px 10px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: var(--md-radius-input);
   background: transparent;
   color: var(--md-text-secondary);
@@ -984,17 +1203,32 @@ onBeforeUnmount(() => {
   text-align: left;
   overflow: hidden;
   cursor: pointer;
-  animation: m3-fade-in 180ms var(--md-motion-emphasized);
+  transition:
+    background-color var(--md-motion-state),
+    border-color var(--md-motion-state),
+    color var(--md-motion-state);
 }
 
 .address-item:hover {
   background: var(--md-surface-container-low);
 }
 
+.address-item[data-pinned='true'] {
+  border-color: var(--md-pin-border);
+  background: var(--md-pin-bg);
+}
+
 .address-item[data-active='true'] {
   background: var(--md-secondary-container);
   color: var(--md-on-secondary-container);
   font-weight: 650;
+}
+
+.address-pin-icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--md-pin-accent);
 }
 
 .address-name {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanupDatabases, freshDatabase } from './temporary-database'
-import { listAddresses } from '../../src/main/db/addresses.repo'
+import { listAddresses, setAddressPreference } from '../../src/main/db/addresses.repo'
 import { listMail } from '../../src/main/db/mail.query'
 import type { MailDatabase } from '../../src/main/db'
 
@@ -245,5 +245,61 @@ describe('address ordering', () => {
       'a@inbox.test',
       'z@inbox.test',
     ])
+  })
+})
+
+describe('address preferences (pin and hide)', () => {
+  it('places pinned addresses first with later pins ranked higher, and supports unpinning', () => {
+    const database = freshDatabase('addresses-pin-')
+    insertMail(database, {
+      id: 'm1',
+      receivedAt: '2026-11-16T12:00:00.000Z',
+      addresses: [{ address: 'newest@inbox.test' }],
+    })
+    insertMail(database, {
+      id: 'm2',
+      receivedAt: '2026-11-16T11:00:00.000Z',
+      addresses: [{ address: 'first-pin@inbox.test' }],
+    })
+    insertMail(database, {
+      id: 'm3',
+      receivedAt: '2026-11-16T10:00:00.000Z',
+      addresses: [{ address: 'second-pin@inbox.test' }],
+    })
+
+    setAddressPreference(database, { address: 'first-pin@inbox.test', pinned: true }, () => new Date('2026-12-01T10:00:00.000Z'))
+    setAddressPreference(database, { address: 'second-pin@inbox.test', pinned: true }, () => new Date('2026-12-01T10:00:01.000Z'))
+
+    const pinnedList = listAddresses(database)
+    expect(pinnedList.map((entry) => entry.address)).toEqual([
+      'second-pin@inbox.test',
+      'first-pin@inbox.test',
+      'newest@inbox.test',
+    ])
+    expect(pinnedList[0]?.pinnedAt).toBe('2026-12-01T10:00:01.000Z')
+    expect(pinnedList[1]?.pinnedAt).toBe('2026-12-01T10:00:00.000Z')
+    expect(pinnedList[2]?.pinnedAt).toBeUndefined()
+
+    setAddressPreference(database, { address: 'second-pin@inbox.test', pinned: false })
+    expect(listAddresses(database).map((entry) => entry.address)).toEqual([
+      'first-pin@inbox.test',
+      'newest@inbox.test',
+      'second-pin@inbox.test',
+    ])
+  })
+
+  it('persists hidden flag and removes default preference row when restored', () => {
+    const database = freshDatabase('addresses-hide-')
+    insertMail(database, {
+      id: 'm1',
+      receivedAt: '2026-11-16T12:00:00.000Z',
+      addresses: [{ address: 'hidden@inbox.test' }],
+    })
+
+    setAddressPreference(database, { address: 'hidden@inbox.test', hidden: true })
+    expect(listAddresses(database)[0]?.hidden).toBe(true)
+
+    setAddressPreference(database, { address: 'hidden@inbox.test', hidden: false })
+    expect(listAddresses(database)[0]?.hidden).toBeUndefined()
   })
 })

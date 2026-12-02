@@ -10,6 +10,7 @@ import {
   shell,
   Tray,
 } from 'electron'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { auditAction, createAuditWriter } from './core/audit'
@@ -448,8 +449,15 @@ function buildServices(archive: MailDatabase): AppServices {
       // §7.9: a flag write is a user write, so it lands in `audit_logs` like the others.
       audit,
       logger: logger.child('mail'),
+      unlinkFile: async (filePath) => {
+        await rm(filePath, { force: true })
+      },
     }),
-    ...createAddressHandlers({ database: archive }),
+    ...createAddressHandlers({
+      database: archive,
+      audit,
+      logger: logger.child('address'),
+    }),
     /**
      * Ticket 10: the detail and the one route from a mail body to the system browser.
      *

@@ -31,6 +31,9 @@
   --md-danger-text: #c5221f;
   --md-neutral-bg: #f1f3f4;
   --md-neutral-text: #5f6368;
+  --md-pin-border: rgba(212, 160, 23, 0.78);
+  --md-pin-bg: rgba(212, 160, 23, 0.08);
+  --md-pin-accent: #b8860b;
   --md-alpha: var(--md-surface-alpha, 0.68);
   --md-backdrop-blur: 20px;
   --md-topbar: var(--md-bg-canvas);
@@ -81,6 +84,9 @@
   --md-danger-text: #f28b82;
   --md-neutral-bg: #2d2e30;
   --md-neutral-text: #bdc1c6;
+  --md-pin-border: rgba(245, 197, 66, 0.72);
+  --md-pin-bg: rgba(245, 197, 66, 0.10);
+  --md-pin-accent: #f5c542;
   --md-sidebar-bg: #18191b;
   --md-toolbar-bg: transparent;
   --md-popover-bg: #242629;
