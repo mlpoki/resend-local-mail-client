@@ -68,35 +68,38 @@ describe('sanitise mail HTML', () => {
     expect(html).toContain('https://example.test/a')
   })
 
-  it('replaces a remote image with a placeholder and reports it', () => {
-    const { html, blockedImages } = sanitizeMailHtml(
-      '<p>before</p><img src="https://tracker.test/pixel.gif" alt="tracked"><p>after</p>',
+  it('keeps remote https and http images so they load by default', () => {
+    const { html } = sanitizeMailHtml(
+      '<p>before</p><img src="https://cdn.example.test/logo.png" alt="logo"><img src="http://img.example.test/a.jpg"><p>after</p>',
     )
 
-    // The remote URL is gone from the document: nothing left for the frame to request.
-    expect(html).not.toContain('tracker.test')
-    expect(html).toMatch(/<img[^>]+src="data:image\/svg\+xml/)
-    expect(blockedImages).toEqual(['https://tracker.test/pixel.gif'])
+    expect(html).toContain('https://cdn.example.test/logo.png')
+    expect(html).toContain('http://img.example.test/a.jpg')
     expect(html).toContain('before')
     expect(html).toContain('after')
   })
 
   it('keeps an already-inlined image, which is what B-05 stores', () => {
     const inline = 'data:image/png;base64,iVBORw0KGgo='
-    const { html, blockedImages } = sanitizeMailHtml(`<img src="${inline}" alt="logo">`)
+    const { html } = sanitizeMailHtml(`<img src="${inline}" alt="logo">`)
 
     expect(html).toContain(inline)
-    expect(blockedImages).toEqual([])
   })
 
   it('replaces a leftover cid: reference, because the archive resolved what it could', () => {
     // B-05 rewrites every `cid:` it could inline and marks the ones it could not. A `cid:` that
     // survived is therefore a reference to nothing: the frame has no message context to resolve
     // it against, so rendering it as an image would only ever produce a broken icon.
-    const { html, blockedImages } = sanitizeMailHtml('<img src="cid:logo@example.test">')
+    const { html } = sanitizeMailHtml('<img src="cid:logo@example.test">')
 
     expect(html).not.toContain('cid:logo@example.test')
-    expect(blockedImages).toEqual(['cid:logo@example.test'])
+    expect(html).toMatch(/<img[^>]+src="data:image\/svg\+xml/)
+  })
+
+  it('strips unsafe image src schemes such as javascript:', () => {
+    const { html } = sanitizeMailHtml('<img src="javascript:alert(1)" alt="bad">')
+
+    expect(html).not.toContain('javascript:')
   })
 
   it('does not let a javascript: URL survive as something clickable', () => {
@@ -125,16 +128,7 @@ describe('sanitise mail HTML', () => {
     expect(html).not.toContain('target=')
   })
 
-  it('reports every blocked image, not just the first', () => {
-    const { blockedImages } = sanitizeMailHtml(
-      '<img src="https://a.test/1"><img src="https://b.test/2"><img src="https://c.test/3">',
-    )
-
-    expect(blockedImages).toEqual(['https://a.test/1', 'https://b.test/2', 'https://c.test/3'])
-  })
-
   it('treats an empty body as empty rather than as markup', () => {
     expect(sanitizeMailHtml('').html).toBe('')
-    expect(sanitizeMailHtml('').blockedImages).toEqual([])
   })
 })

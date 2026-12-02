@@ -116,13 +116,13 @@ describe('sync badge', () => {
 })
 
 describe('folder tabs', () => {
-  it('lists §5"s four folders', () => {
-    expect(FOLDER_TABS.map((tab) => tab.folder)).toEqual(['inbox', 'starred', 'archived', 'trash'])
-    expect(FOLDER_TABS.map((tab) => tab.label)).toEqual(['收件箱', '星标', '归档', '回收站'])
+  it('lists the five folders with unread after inbox', () => {
+    expect(FOLDER_TABS.map((tab) => tab.folder)).toEqual(['inbox', 'unread', 'starred', 'archived', 'trash'])
+    expect(FOLDER_TABS.map((tab) => tab.label)).toEqual(['收件箱', '未读', '星标', '归档', '回收站'])
   })
 
-  it('uses exactly the four folders the schema allows', () => {
-    // A tab naming a fifth folder would be refused by `mailListInput` at the router, so the
+  it('uses exactly the folders the schema allows', () => {
+    // A tab naming an unknown folder would be refused by `mailListInput` at the router, so the
     // chip would appear clickable and answer INVALID_ARGUMENT.
     expect([...FOLDER_TABS.map((tab) => tab.folder)].sort()).toEqual([...MAIL_FOLDERS].sort())
   })

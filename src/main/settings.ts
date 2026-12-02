@@ -68,6 +68,7 @@ const FIELDS = [
   'notifyOnNewMail',
   'notifyOnlyWhenHidden',
   'notifySound',
+  'autoDownloadAttachments',
 ] as const satisfies readonly (keyof AppSettings)[]
 
 /**
@@ -124,6 +125,7 @@ export function createSettingsStore(options: SettingsStoreOptions): SettingsStor
       notifyOnNewMail: Boolean(merged['notifyOnNewMail']),
       notifyOnlyWhenHidden: Boolean(merged['notifyOnlyWhenHidden']),
       notifySound: notifySoundSchema.catch(DEFAULT_SETTINGS.notifySound).parse(merged['notifySound']),
+      autoDownloadAttachments: Boolean(merged['autoDownloadAttachments']),
     }
     return candidate
   }
@@ -157,6 +159,9 @@ export function createSettingsStore(options: SettingsStoreOptions): SettingsStor
       updates.notifyOnlyWhenHidden = parsed.data.notifyOnlyWhenHidden
     }
     if (parsed.data.notifySound !== undefined) updates.notifySound = parsed.data.notifySound
+    if (parsed.data.autoDownloadAttachments !== undefined) {
+      updates.autoDownloadAttachments = parsed.data.autoDownloadAttachments
+    }
     return updates
   }
 

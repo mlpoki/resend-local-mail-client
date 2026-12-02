@@ -14,6 +14,7 @@ export const appSettingsSchema = z.strictObject({
   notifyOnNewMail: z.boolean(),
   notifyOnlyWhenHidden: z.boolean(),
   notifySound: notifySoundSchema,
+  autoDownloadAttachments: z.boolean(),
 })
 
 export type AppSettings = z.infer<typeof appSettingsSchema>

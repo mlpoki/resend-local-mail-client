@@ -16,6 +16,7 @@ import { senderLabel } from '../components/mail-list-format'
 import { callIpc, describeFailure } from '../lib/api'
 import { bridge } from '../lib/bridge'
 import { useMail } from '../stores/mail'
+import { useSettings } from '../stores/settings'
 import type { MailAttachment, MailDetail } from '../../shared/schemas/mail-detail'
 
 /**
@@ -46,13 +47,11 @@ const emit = defineEmits<{
 }>()
 
 const store = useMail()
+const settingsStore = useSettings()
 
 const detail = ref<MailDetail | null>(null)
 const loading = ref(true)
 const loadError = ref<string | null>(null)
-
-/** Set when the archived body had remote images replaced by placeholders. */
-const blockedImages = ref<string[]>([])
 
 /** The link the user is being asked about, or `null`. */
 const pendingLink = ref<{ href: string; openable: boolean } | null>(null)
@@ -63,15 +62,25 @@ const headersOpen = ref(false)
 
 /** Per-attachment download state, kept apart from the mail's own so one failure is local. */
 const downloading = ref<Record<string, boolean>>({})
+const batchLoadingAttachments = ref(false)
+const autoTriggered = ref(false)
 const attachmentError = ref<Record<string, string>>({})
 const revealedId = ref<string | null>(null)
+
+const pendingAttachments = computed<MailAttachment[]>(() =>
+  (detail.value?.attachments ?? []).filter(
+    (attachment) => attachment.downloadStatus !== 'done' && canDownload(attachment),
+  ),
+)
 
 async function load(id: string): Promise<void> {
   loading.value = true
   loadError.value = null
   try {
+    if (settingsStore.loading.value) {
+      await settingsStore.refresh()
+    }
     detail.value = await callIpc<MailDetail>(() => bridge().mail.get({ id }))
-    blockedImages.value = []
     headersOpen.value = false
     attachmentError.value = {}
   } catch (failure) {
@@ -92,8 +101,16 @@ async function load(id: string): Promise<void> {
  * the key is ever dropped from `App.vue`, add the watcher back *with* a test that changes the prop
  * on a mounted instance — otherwise the page would silently keep showing the first mail.
  */
-onMounted(() => {
-  void load(props.mailId)
+onMounted(async () => {
+  await load(props.mailId)
+  if (
+    !autoTriggered.value &&
+    settingsStore.settings.value.autoDownloadAttachments &&
+    pendingAttachments.value.length > 0
+  ) {
+    autoTriggered.value = true
+    await downloadAllAttachments()
+  }
 })
 
 const hasHtml = computed(() => (detail.value?.htmlBody ?? '').trim().length > 0)
@@ -101,23 +118,6 @@ const hasText = computed(() => (detail.value?.textBody ?? '').trim().length > 0)
 const notice = computed(() =>
   detail.value === null ? null : resyncNotice(detail.value.syncStatus),
 )
-
-/** Only the host part, for the "blocked images" line — the full URL is in the tooltip. */
-const blockedHosts = computed(() => {
-  const hosts = new Set<string>()
-  for (const url of blockedImages.value) {
-    if (url.startsWith('cid:')) {
-      hosts.add('内嵌引用')
-      continue
-    }
-    try {
-      hosts.add(new URL(url).host)
-    } catch {
-      hosts.add(url)
-    }
-  }
-  return [...hosts]
-})
 
 function onLink(payload: { href: string; openable: boolean }): void {
   pendingLink.value = payload
@@ -163,6 +163,37 @@ async function download(attachment: MailAttachment): Promise<void> {
   }
 }
 
+async function downloadAllAttachments(): Promise<void> {
+  if (batchLoadingAttachments.value) return
+  const targets = [...pendingAttachments.value]
+  if (targets.length === 0) return
+
+  batchLoadingAttachments.value = true
+  try {
+    for (const attachment of targets) {
+      downloading.value = { ...downloading.value, [attachment.id]: true }
+      try {
+        await callIpc<{ localPath: string }>(() =>
+          bridge().attachment.download({ attachmentId: attachment.id }),
+        )
+        attachmentError.value = { ...attachmentError.value, [attachment.id]: '' }
+      } catch (failure) {
+        attachmentError.value = {
+          ...attachmentError.value,
+          [attachment.id]: describeFailure(failure),
+        }
+      } finally {
+        const next = { ...downloading.value }
+        delete next[attachment.id]
+        downloading.value = next
+      }
+    }
+    await load(props.mailId)
+  } finally {
+    batchLoadingAttachments.value = false
+  }
+}
+
 async function reveal(attachment: MailAttachment): Promise<void> {
   try {
     await callIpc<void>(() => bridge().attachment.reveal({ attachmentId: attachment.id }))
@@ -189,9 +220,8 @@ async function markRead(): Promise<void> {
         <AppIcon name="back" />
         返回列表
       </button>
-      <div class="head-actions">
+      <div v-if="detail !== null" class="head-actions">
         <button
-          v-if="detail !== null"
           type="button"
           class="m3-button"
           data-testid="detail-reply"
@@ -201,13 +231,24 @@ async function markRead(): Promise<void> {
           回复
         </button>
         <button
-          v-if="detail !== null && detail.syncStatus !== 'failed'"
+          v-if="detail.syncStatus !== 'failed'"
           type="button"
           class="m3-button m3-button--text"
           data-testid="detail-mark-read"
           @click="markRead"
         >
           标为已读
+        </button>
+        <button
+          v-if="pendingAttachments.length > 0"
+          type="button"
+          class="m3-button m3-button--text"
+          :disabled="batchLoadingAttachments"
+          data-testid="detail-load-attachments"
+          @click="downloadAllAttachments"
+        >
+          <AppIcon name="attachment" />
+          {{ batchLoadingAttachments ? '加载中…' : '加载附件' }}
         </button>
       </div>
     </header>
@@ -258,19 +299,12 @@ async function markRead(): Promise<void> {
           v-if="hasHtml"
           :html="detail.htmlBody"
           @link="onLink"
-          @blocked="blockedImages = $event.urls"
         />
         <pre v-else-if="hasText" class="text-body" data-testid="detail-text-body">{{
           textBodyPreview(detail.textBody)
         }}</pre>
         <p v-else class="empty-body" data-testid="detail-no-body">这封信没有正文内容。</p>
       </div>
-
-      <!-- The ticket's third sample: say the remote images were not loaded, and by whom. -->
-      <p v-if="blockedImages.length > 0" class="blocked" data-testid="detail-blocked-images">
-        有 {{ blockedImages.length }} 张图片没有加载：
-        {{ blockedHosts.join('、') }}。远程图片默认不请求，以免向发件人泄露你已读。
-      </p>
 
       <section v-if="detail.attachments.length > 0" class="attachments" aria-labelledby="att-title">
         <h3 id="att-title">附件（{{ detail.attachments.length }}）</h3>
@@ -384,13 +418,25 @@ async function markRead(): Promise<void> {
 </template>
 
 <style scoped>
-.head, .head-actions { display: flex; align-items: center; gap: 8px; }
-.head { justify-content: space-between; }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--md-hairline);
+  border-radius: var(--md-radius-pill);
+  background: var(--md-surface-container-low);
+}
+.head-actions .m3-button {
+  min-height: 34px;
+  padding: 4px 14px;
+}
 .head .app-icon { width: 17px; height: 17px; }
 
 .subject { margin: 18px 0 0; font-size: 22px; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
 
-.notice, .blocked {
+.notice {
   margin: 14px 0 0;
   padding: 10px 14px;
   border-radius: var(--md-radius-input);
@@ -430,7 +476,6 @@ async function markRead(): Promise<void> {
   overflow: auto;
 }
 .empty-body, .empty, .state { color: var(--md-text-muted); }
-.blocked { background: var(--md-surface-container-low); color: var(--md-text-secondary); }
 
 .attachments, .headers { margin-top: 24px; }
 h3 { margin: 0; font-size: 15px; font-weight: 650; }

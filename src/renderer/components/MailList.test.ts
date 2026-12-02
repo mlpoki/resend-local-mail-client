@@ -108,7 +108,7 @@ describe('MailList pagination, back-to-top and context menu', () => {
     scroller.scrollTop = 100
     scroller.dispatchEvent(new Event('scroll'))
     await flush()
-    expect(document.body.querySelector('[data-testid="mail-back-to-top"]:not(.m3-popover-leave-active)')).toBeNull()
+    expect(document.body.querySelector('[data-testid="mail-back-to-top"]:not(.back-to-top-fade-leave-active)')).toBeNull()
 
     // Paginate next -> does not scrollTo top
     const nextBtn = scroller.querySelector('[data-testid="mail-page-next"]') as HTMLButtonElement
@@ -120,7 +120,7 @@ describe('MailList pagination, back-to-top and context menu', () => {
     scroller.scrollTop = 300
     scroller.dispatchEvent(new Event('scroll'))
     await flush()
-    const visibleBackBtn = document.body.querySelector('[data-testid="mail-back-to-top"]:not(.m3-popover-leave-active)') as HTMLButtonElement
+    const visibleBackBtn = document.body.querySelector('[data-testid="mail-back-to-top"]:not(.back-to-top-fade-leave-active)') as HTMLButtonElement
     visibleBackBtn.click()
     expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' })
   })

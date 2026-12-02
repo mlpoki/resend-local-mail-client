@@ -496,7 +496,7 @@ async function main() {
       '[ticket] the frame document carries the fixed CSP with a nonce',
       typeof srcdoc === 'string' &&
         srcdoc.includes("default-src 'none'") &&
-        srcdoc.includes('img-src data:') &&
+        srcdoc.includes('img-src data: https: http:') &&
         /script-src 'nonce-[A-Za-z0-9_-]+'/u.test(srcdoc),
       srcdoc.includes('script-src') ? 'csp present' : 'no csp',
     )
@@ -576,23 +576,23 @@ async function main() {
       'document.querySelector(`[data-testid="detail-blocked-images"]`)?.textContent ?? null',
     )
     record(
-      '[ticket] the remote image is reported as not loaded, with its host',
-      typeof blockedNotice === 'string' && blockedNotice.includes('example.invalid'),
-      blockedNotice === null ? 'no notice' : blockedNotice.trim().slice(0, 80),
+      'remote images blocked notice is removed',
+      blockedNotice === null,
+      blockedNotice === null ? 'notice absent' : blockedNotice.trim().slice(0, 80),
     )
 
     const srcdoc = await app.cdp.evaluate(
       'document.querySelector(`[data-testid="mail-body-iframe"]`).srcdoc',
     )
     record(
-      '[ticket] the remote URL is not in the frame document, so nothing can request it',
-      typeof srcdoc === 'string' && !srcdoc.includes('tracker.example.invalid'),
-      'placeholder substituted before srcdoc',
+      'remote image URL is kept in frame document to load by default',
+      typeof srcdoc === 'string' && srcdoc.includes('tracker.example.invalid'),
+      'remote image URL preserved in srcdoc',
     )
     record(
-      'the placeholder is an inline data: URI, which the frame CSP allows',
-      typeof srcdoc === 'string' && srcdoc.includes('src="data:image/svg+xml'),
-      'inline svg placeholder',
+      'frame CSP allows remote images alongside data URIs',
+      typeof srcdoc === 'string' && srcdoc.includes('img-src data: https: http:'),
+      'img-src data: https: http:',
     )
   }
 

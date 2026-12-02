@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { sanitizeMailHtml } from '../lib/sanitize'
 import {
   createNonce,
@@ -38,8 +38,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** A link inside the body was clicked. The page confirms and then opens it. */
   (event: 'link', payload: { href: string; openable: boolean }): void
-  /** Images that were replaced by a placeholder, for the page's notice. */
-  (event: 'blocked', payload: { urls: string[] }): void
 }>()
 
 const frame = ref<HTMLIFrameElement | null>(null)
@@ -64,14 +62,6 @@ const sanitised = computed(() => sanitizeMailHtml(props.html ?? ''))
  */
 const srcdoc = computed(() =>
   frameDocument({ html: sanitised.value.html, nonce: createNonce() }),
-)
-
-watch(
-  sanitised,
-  (value) => {
-    emit('blocked', { urls: value.blockedImages })
-  },
-  { immediate: true },
 )
 
 /**

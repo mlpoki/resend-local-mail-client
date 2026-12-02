@@ -549,8 +549,8 @@ async function main() {
     })`,
   )
   record(
-    'the list rendered rows with the four folders, the chips and a search box',
-    rendered.rows > 0 && rendered.folders === 4 && rendered.search && rendered.chips > 0,
+    'the list rendered rows with the five folders, the chips and a search box',
+    rendered.rows > 0 && rendered.folders === 5 && rendered.search && rendered.chips > 0,
     `rows=${rendered.rows} folders=${rendered.folders} chips=${rendered.chips}`,
   )
   record(

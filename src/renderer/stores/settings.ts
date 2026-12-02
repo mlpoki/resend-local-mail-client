@@ -39,7 +39,7 @@ async function fallbackToSystem(notice: string = CUSTOM_SOUND_FALLBACK_REASON): 
 
 /** Reloads settings from the main process and validates any active custom sound. */
 async function refresh(): Promise<void> {
-  if (!window.api) {
+  if (!window.api?.settings) {
     loading.value = false
     return
   }
@@ -63,7 +63,7 @@ async function refresh(): Promise<void> {
 
 /** Applies a partial update and synchronises the clamped settings returned by main. */
 async function update(patch: Partial<AppSettings>): Promise<AppSettings | null> {
-  if (!window.api) return null
+  if (!window.api?.settings) return null
   saving.value = true
   error.value = null
   try {
@@ -83,7 +83,7 @@ async function update(patch: Partial<AppSettings>): Promise<AppSettings | null> 
 
 /** Opens the main-process file picker and activates `custom` sound when a file is chosen. */
 async function pickSound(): Promise<boolean> {
-  if (!window.api) return false
+  if (!window.api?.settings) return false
   saving.value = true
   error.value = null
   try {
@@ -112,7 +112,7 @@ async function selectNotifySound(mode: NotifySound): Promise<boolean> {
     return next !== null
   }
 
-  if (soundFilename.value === null && window.api) {
+  if (soundFilename.value === null && window.api?.settings) {
     const existing = await callIpc<SoundDataResult | null>(() => bridge().settings.soundData()).catch(
       () => null,
     )
@@ -127,7 +127,7 @@ async function selectNotifySound(mode: NotifySound): Promise<boolean> {
 
 /** Plays the configured custom sound `data:` URI, falling back to system sound on failure. */
 async function playCustomNotificationSound(): Promise<boolean> {
-  if (!window.api) return false
+  if (!window.api?.settings) return false
   try {
     const data = await callIpc<SoundDataResult | null>(() => bridge().settings.soundData())
     if (data === null) {
@@ -207,4 +207,14 @@ export function useSettings(): SettingsState {
     handleSoundFallback,
     dismissSoundFallbackNotice,
   }
+}
+
+export function resetSettingsStore(): void {
+  settings.value = { ...DEFAULT_SETTINGS }
+  loading.value = true
+  saving.value = false
+  error.value = null
+  soundFilename.value = null
+  soundFallbackNotice.value = null
+  started = null
 }

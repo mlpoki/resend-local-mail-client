@@ -139,7 +139,7 @@ export const BOOTSTRAP_HASH = 'sha256-2tNFNXNsO/POviu9vs/e1HKf7lAh8yc2Bz9+CI++pA
 export function frameContentSecurityPolicy(nonce: string): string {
   return [
     "default-src 'none'",
-    'img-src data:',
+    'img-src data: https: http:',
     "style-src 'unsafe-inline'",
     `script-src 'nonce-${nonce}'`,
   ].join('; ')

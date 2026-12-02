@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-export const MAIL_FOLDERS = ['inbox', 'archived', 'starred', 'trash'] as const
+export const MAIL_FOLDERS = ['inbox', 'unread', 'archived', 'starred', 'trash'] as const
 export type MailFolder = (typeof MAIL_FOLDERS)[number]
 
 export const mailListInput = z.strictObject({

@@ -55,6 +55,7 @@ describe('settings · defaults', () => {
       notifyOnNewMail: true,
       notifyOnlyWhenHidden: true,
       notifySound: 'system',
+      autoDownloadAttachments: false,
     })
   })
 
@@ -106,6 +107,7 @@ describe('settings · patch semantics', () => {
       notifyOnNewMail: true,
       notifyOnlyWhenHidden: true,
       notifySound: 'off',
+      autoDownloadAttachments: false,
     })
   })
 
@@ -172,6 +174,7 @@ describe('settings · persistence', () => {
       notifyOnNewMail: false,
       notifyOnlyWhenHidden: false,
       notifySound: 'custom',
+      autoDownloadAttachments: true,
     })
 
     // "重启后仍生效": a new store, same file, no shared memory.
@@ -182,6 +185,7 @@ describe('settings · persistence', () => {
       notifyOnNewMail: false,
       notifyOnlyWhenHidden: false,
       notifySound: 'custom',
+      autoDownloadAttachments: true,
     })
   })
 

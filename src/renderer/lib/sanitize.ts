@@ -57,9 +57,6 @@ function placeholderUri(label: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 }
 
-/** The placeholder for an image the sender's mail pointed at a remote host. */
-export const REMOTE_IMAGE_PLACEHOLDER = placeholderUri('远程图片未加载（已屏蔽）')
-
 /** The placeholder for a `cid:` reference the archive could not resolve. */
 export const UNRESOLVED_IMAGE_PLACEHOLDER = placeholderUri('内嵌图片未能下载')
 
@@ -109,70 +106,42 @@ const FORBIDDEN_ATTRIBUTES = ['srcset', 'ping', 'formaction', 'action', 'backgro
 export interface SanitisedBody {
   /** Safe markup for the frame's `srcdoc`. */
   html: string
-  /**
-   * Every remote URL that was replaced by a placeholder, in document order.
-   *
-   * Returned rather than counted so the page can print the hosts it blocked. A count would let
-   * the UI say "3 images blocked" without being able to say by whom, which is the half of the
-   * warning a reader can act on.
-   */
-  blockedImages: string[]
+}
+
+function isAllowedImageSource(source: string): boolean {
+  return /^(https?:|data:)/i.test(source.trim())
 }
 
 /**
- * Is this image source something the frame must not fetch?
- *
- * `data:` is the one scheme that is already local. A protocol-relative `//host/path` is remote
- * too, and a bare relative path is remote as far as the renderer is concerned — it would resolve
- * against `srcdoc`'s opaque origin, which is a request to nowhere. All of them become
- * placeholders; only an absolute `data:` URI survives.
+ * Rewrites `img` sources so remote (`http:`/`https:`) and inline (`data:`) images
+ * load normally, unresolved `cid:` references show a placeholder, and unsafe schemes
+ * (such as `javascript:`) are stripped.
  */
-function isRemoteImageSource(source: string): boolean {
-  const value = source.trim()
-  if (value.length === 0) return false
-  return !/^data:/i.test(value)
-}
-
-/**
- * Rewrites images, returning the blocked URLs.
- *
- * Runs on a detached copy so the placeholder markup is built by the DOM rather than by string
- * replacement: the previous layer already produced parsed HTML, and re-parsing our own output
- * with a regex is how a quote in a URL turns into an attribute.
- */
-function rewriteImages(root: ParentNode): string[] {
-  const blocked: string[] = []
+function rewriteImages(root: ParentNode): void {
   const images = Array.from(root.querySelectorAll('img'))
 
   for (const image of images) {
-    const source = image.getAttribute('src') ?? ''
-    if (!isRemoteImageSource(source)) continue
+    const source = (image.getAttribute('src') ?? '').trim()
+    if (source.length === 0) {
+      image.removeAttribute('src')
+      continue
+    }
+    if (isAllowedImageSource(source)) continue
 
-    blocked.push(source.trim())
-    const isCid = /^cid:/i.test(source.trim())
-    image.setAttribute(
-      'src',
-      isCid ? UNRESOLVED_IMAGE_PLACEHOLDER : REMOTE_IMAGE_PLACEHOLDER,
-    )
-    // The sender's `alt` is kept and annotated, because a screen reader announces it and it is
-    // the only description of the image that still exists.
-    const alt = image.getAttribute('alt')
-    image.setAttribute(
-      'alt',
-      alt !== null && alt.trim().length > 0 ? `${alt}（图片未加载）` : '图片未加载',
-    )
-    // The blocked URL is *not* echoed into the document. It reaches the user through
-    // `blockedImages`, which the parent renders in its own (trusted) markup, so writing it here
-    // as well would only give an untrusted string a second place to live.
-    //
-    // A placeholder must not be sized by the sender's width/height either: those describe the
-    // image that is no longer there, and honouring them would leave an empty box of the
-    // tracker's dimensions.
-    image.removeAttribute('width')
-    image.removeAttribute('height')
+    if (/^cid:/i.test(source)) {
+      image.setAttribute('src', UNRESOLVED_IMAGE_PLACEHOLDER)
+      const alt = image.getAttribute('alt')
+      image.setAttribute(
+        'alt',
+        alt !== null && alt.trim().length > 0 ? `${alt}（图片未加载）` : '图片未加载',
+      )
+      image.removeAttribute('width')
+      image.removeAttribute('height')
+      continue
+    }
+
+    image.removeAttribute('src')
   }
-
-  return blocked
 }
 
 /**
@@ -202,7 +171,7 @@ function cleanLinks(root: ParentNode): void {
  * its own base styles.)
  */
 export function sanitizeMailHtml(html: string): SanitisedBody {
-  if (html.trim().length === 0) return { html: '', blockedImages: [] }
+  if (html.trim().length === 0) return { html: '' }
 
   const purified = DOMPurify.sanitize(html, {
     // A `body` context rather than a document: mail bodies are fragments, and DOMPurify would
@@ -211,8 +180,6 @@ export function sanitizeMailHtml(html: string): SanitisedBody {
     RETURN_DOM: true,
     FORBID_TAGS: [...FORBIDDEN_ELEMENTS],
     FORBID_ATTR: FORBIDDEN_ATTRIBUTES,
-    // Remote resources are the frame's business to refuse; here we want the elements kept so the
-    // placeholders below have something to stand in for.
     ALLOW_DATA_ATTR: true,
   })
 
@@ -220,8 +187,8 @@ export function sanitizeMailHtml(html: string): SanitisedBody {
   // `Node`, so the narrow happens once here rather than at every query below.
   const body = purified as unknown as HTMLElement
 
-  const blockedImages = rewriteImages(body)
+  rewriteImages(body)
   cleanLinks(body)
 
-  return { html: body.innerHTML, blockedImages }
+  return { html: body.innerHTML }
 }

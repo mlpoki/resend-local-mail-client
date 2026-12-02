@@ -116,6 +116,22 @@ describe('folder filters', () => {
     ])
   })
 
+  it('shows only unread, non-deleted mail in the unread folder', async () => {
+    const database = freshDatabase('mail-query-unread-')
+    seed(database)
+    setFlags(database, 'm1', { read: true })
+    setFlags(database, 'm2', { deletedAt: '2026-11-16T12:00:00.000Z' })
+    setFlags(database, 'm3', { archived: true })
+
+    expect(idsOf(listMail(database, { folder: 'unread' }))).toEqual([
+      'm0',
+      'm3',
+      'm4',
+      'm5',
+      'm6',
+    ])
+  })
+
   it('shows only archived mail in the archive', async () => {
     const database = freshDatabase('mail-query-archived-')
     seed(database)

@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 import MailDetail from './MailDetail.vue'
+import { DEFAULT_SETTINGS } from '../../shared/settings'
+import { resetSettingsStore } from '../stores/settings'
 import type { MailAttachment, MailDetail as MailDetailData } from '../../shared/schemas/mail-detail'
 
 /**
@@ -85,15 +87,29 @@ function attachment(overrides: Partial<MailAttachment> = {}): MailAttachment {
  * is what lets a test answer "what does the UI do with this answer" without Electron, and it is the
  * same technique the store suites use.
  */
-async function mount(payload: MailDetailData): Promise<Harness> {
+async function mount(
+  payload: MailDetailData,
+  options: { autoDownloadAttachments?: boolean; downloadImpl?: () => Promise<{ ok: true; data: { localPath: string } }> } = {},
+): Promise<Harness> {
+  resetSettingsStore()
   const openLink = vi.fn(async () => ({ ok: true as const, data: undefined }))
-  const download = vi.fn(async () => ({ ok: true as const, data: { localPath: 'C:/x/file.pdf' } }))
-  const get = vi.fn(async () => ({ ok: true as const, data: payload }))
+  const download = vi.fn(
+    options.downloadImpl ?? (async () => ({ ok: true as const, data: { localPath: 'C:/x/file.pdf' } })),
+  )
+  const get = vi.fn(async () => ({
+    ok: true as const,
+    data: { ...payload, attachments: payload.attachments.map((item) => ({ ...item })) },
+  }))
+  const settingsGet = vi.fn(async () => ({
+    ok: true as const,
+    data: { ...DEFAULT_SETTINGS, autoDownloadAttachments: options.autoDownloadAttachments ?? false },
+  }))
 
   const api = {
     mail: { get, openLink, setFlags: async () => ({ ok: true as const, data: undefined }) },
     attachment: { download, reveal: async () => ({ ok: true as const, data: undefined }) },
     address: { list: async () => ({ ok: true as const, data: [] }) },
+    settings: { get: settingsGet },
   }
   vi.stubGlobal('window', Object.assign(window, { api }))
 
@@ -153,7 +169,7 @@ async function mount(payload: MailDetailData): Promise<Harness> {
 
 /** Lets the mounted page's promises settle. */
 async function flush(): Promise<void> {
-  for (let index = 0; index < 4; index += 1) {
+  for (let index = 0; index < 8; index += 1) {
     await nextTick()
     await Promise.resolve()
   }
@@ -365,6 +381,16 @@ describe('the unstable-body guard', () => {
     expect(iframe?.getAttribute('srcdoc')).toContain('body marker')
   })
 
+  it('keeps remote image URLs and omits blocked-image notice', async () => {
+    harness = await mount(
+      detail({ htmlBody: '<p>pic</p><img src="https://res.cloudinary.com/demo/image/upload/sample.jpg">' }),
+    )
+
+    const iframe = harness.query('mail-body-iframe')
+    expect(iframe?.getAttribute('srcdoc')).toContain('https://res.cloudinary.com/demo/image/upload/sample.jpg')
+    expect(harness.query('detail-blocked-images')).toBeNull()
+  })
+
   it('renders a plain-text body as text, not as markup', async () => {
     harness = await mount(
       detail({ htmlBody: null, textBody: '<img src=x onerror="alert(1)"> plain' }),
@@ -384,5 +410,61 @@ describe('the reply entry (C-06)', () => {
 
     await harness.click('detail-reply')
     expect(harness.onReply).toHaveBeenCalledWith({ id: 'mail-42' })
+  })
+})
+
+describe('batch and auto attachment loading', () => {
+  it('shows 加载附件 to the right of 标为已读 in the unified action group when pending attachments exist', async () => {
+    const mailWithPending = detail({
+      attachments: [
+        attachment({ id: 'att-1', downloadStatus: 'pending' }),
+        attachment({ id: 'att-2', filename: 'notes.txt', downloadStatus: 'failed' }),
+        attachment({ id: 'att-3', filename: 'already.png', downloadStatus: 'done' }),
+      ],
+    })
+    harness = await mount(mailWithPending, {
+      downloadImpl: async () => {
+        for (const att of mailWithPending.attachments) att.downloadStatus = 'done'
+        return { ok: true as const, data: { localPath: 'C:/x/file.pdf' } }
+      },
+    })
+
+    const group = harness.root.querySelector('.head-actions')
+    const buttons = Array.from(group?.querySelectorAll('button') ?? []).map((btn) => btn.dataset['testid'])
+    expect(buttons).toEqual(['detail-reply', 'detail-mark-read', 'detail-load-attachments'])
+
+    await harness.click('detail-load-attachments')
+    expect(harness.download).toHaveBeenCalledTimes(2)
+    expect(harness.download).toHaveBeenCalledWith({ attachmentId: 'att-1' })
+    expect(harness.download).toHaveBeenCalledWith({ attachmentId: 'att-2' })
+    expect(harness.query('detail-load-attachments')).toBeNull()
+  })
+
+  it('omits 加载附件 when all attachments are already done or skipped', async () => {
+    harness = await mount(
+      detail({
+        attachments: [
+          attachment({ id: 'att-1', downloadStatus: 'done' }),
+          attachment({ id: 'att-2', downloadStatus: 'skipped', errorMessage: 'too-large' }),
+        ],
+      }),
+    )
+
+    expect(harness.query('detail-load-attachments')).toBeNull()
+  })
+
+  it('auto-loads pending attachments when autoDownloadAttachments setting is enabled', async () => {
+    const mailWithPending = detail({
+      attachments: [attachment({ id: 'att-auto', downloadStatus: 'pending' })],
+    })
+    harness = await mount(mailWithPending, {
+      autoDownloadAttachments: true,
+      downloadImpl: async () => {
+        mailWithPending.attachments[0]!.downloadStatus = 'done'
+        return { ok: true as const, data: { localPath: 'C:/x/file.pdf' } }
+      },
+    })
+
+    expect(harness.download).toHaveBeenCalledWith({ attachmentId: 'att-auto' })
   })
 })

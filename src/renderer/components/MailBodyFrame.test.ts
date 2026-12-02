@@ -21,7 +21,6 @@ import MailBodyFrame from './MailBodyFrame.vue'
 interface Harness {
   root: HTMLElement
   emitLink: ReturnType<typeof vi.fn>
-  emitBlocked: ReturnType<typeof vi.fn>
   fakeWindow: object
   frameElement: HTMLIFrameElement | null
   destroy: () => void
@@ -40,7 +39,6 @@ function mount(payload: { html: string | null }): Harness {
   document.body.appendChild(root)
 
   const emitLink = vi.fn()
-  const emitBlocked = vi.fn()
   const fakeWindow = { marker: 'the frame that owns this document' }
 
   const app = createApp({
@@ -48,7 +46,6 @@ function mount(payload: { html: string | null }): Harness {
       h(MailBodyFrame, {
         html: payload.html,
         onLink: emitLink,
-        onBlocked: emitBlocked,
       }),
   })
   app.mount(root)
@@ -60,7 +57,6 @@ function mount(payload: { html: string | null }): Harness {
   return {
     root,
     emitLink,
-    emitBlocked,
     fakeWindow,
     frameElement: iframe,
     destroy: () => {
@@ -233,21 +229,12 @@ describe('link interception (§7.6)', () => {
   })
 })
 
-describe('blocked images', () => {
-  it('reports the hosts it would not load', async () => {
-    harness = mount({ html: '<img src="https://tracker.test/p.gif">' })
-    await nextTick()
+describe('remote images', () => {
+  it('keeps remote image URLs in srcdoc so images load by default', () => {
+    harness = mount({ html: '<img src="https://cdn.example.test/banner.png" alt="banner">' })
 
-    expect(harness.emitBlocked).toHaveBeenCalled()
-    const first = harness.emitBlocked.mock.calls[0]?.[0] as { urls: string[] } | undefined
-    expect(first?.urls).toEqual(['https://tracker.test/p.gif'])
-  })
-
-  it('reports nothing for a body with no remote images', async () => {
-    harness = mount({ html: '<p>plain</p>' })
-    await nextTick()
-
-    const first = harness.emitBlocked.mock.calls.at(-1)?.[0] as { urls: string[] } | undefined
-    expect(first?.urls).toEqual([])
+    const srcdoc = harness.frameElement?.getAttribute('srcdoc') ?? ''
+    expect(srcdoc).toContain('https://cdn.example.test/banner.png')
+    expect(srcdoc).toContain('img-src data: https: http:')
   })
 })

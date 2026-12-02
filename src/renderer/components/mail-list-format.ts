@@ -100,9 +100,10 @@ export function isUnread(row: { isRead: boolean }): boolean {
 export const FOLDER_TABS: readonly {
   folder: MailFolder
   label: string
-  icon: 'inbox' | 'star' | 'archive' | 'trash'
+  icon: 'inbox' | 'mailUnread' | 'star' | 'archive' | 'trash'
 }[] = [
   { folder: 'inbox', label: '收件箱', icon: 'inbox' },
+  { folder: 'unread', label: '未读', icon: 'mailUnread' },
   { folder: 'starred', label: '星标', icon: 'star' },
   { folder: 'archived', label: '归档', icon: 'archive' },
   { folder: 'trash', label: '回收站', icon: 'trash' },

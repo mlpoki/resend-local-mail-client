@@ -219,4 +219,25 @@ describe('Settings page', () => {
     expect(active.api.pickSound).toHaveBeenCalledTimes(1)
     expect(select.getAttribute('data-value')).toBe('system')
   })
+
+  it('places autoDownloadAttachments switch between appearance and sync-polling and persists changes', async () => {
+    active = await mountSettings()
+
+    const cards = Array.from(active.root.querySelectorAll('section.card, section[data-testid="appearance-settings"]'))
+    const attachmentsCard = active.query('settings-attachments-card')
+    const appearanceIndex = cards.findIndex((el) => el.getAttribute('data-testid') === 'appearance-settings')
+    const attachmentsIndex = cards.indexOf(attachmentsCard)
+    const syncIndex = cards.findIndex((el) => el.textContent?.includes('同步与轮询'))
+    expect(appearanceIndex).toBeGreaterThanOrEqual(0)
+    expect(attachmentsIndex).toBe(appearanceIndex + 1)
+    expect(syncIndex).toBe(attachmentsIndex + 1)
+
+    const toggle = active.query<HTMLInputElement>('toggle-auto-download-attachments')
+    expect(toggle.checked).toBe(false)
+    toggle.checked = true
+    toggle.dispatchEvent(new Event('change'))
+    await flush()
+
+    expect(active.api.set).toHaveBeenLastCalledWith({ patch: { autoDownloadAttachments: true } })
+  })
 })

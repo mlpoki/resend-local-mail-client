@@ -26,19 +26,18 @@ import {
  *  - a forged `message` is rejected, which is what stops the mail from resizing its own pane.
  */
 describe('the frame CSP', () => {
-  it('is the fixed §7.4 policy with the render nonce substituted', () => {
+  it('is the fixed policy allowing remote images with the render nonce substituted', () => {
     expect(frameContentSecurityPolicy('abc123')).toBe(
-      "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-abc123'",
+      "default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; script-src 'nonce-abc123'",
     )
   })
 
-  it('allows no remote source of any kind', () => {
+  it('restricts default-src and allows images over data, https, and http', () => {
     const policy = frameContentSecurityPolicy('n')
 
     expect(policy).toContain("default-src 'none'")
-    expect(policy).toContain('img-src data:')
-    // No `self`, no bare host, no wildcard: every one of those would re-open the network.
-    expect(policy).not.toMatch(/http|self|\*/u)
+    expect(policy).toContain('img-src data: https: http:')
+    expect(policy).not.toMatch(/self|\*/u)
   })
 
   it('allows exactly one script source, and it is the nonce', () => {

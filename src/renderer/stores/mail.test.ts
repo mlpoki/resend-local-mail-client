@@ -382,6 +382,26 @@ describe('optimistic flags', () => {
     expect(store.rows.value).toEqual([])
   })
 
+  it('removes a mail from the unread view once marked read and rolls back on failure', async () => {
+    const fake = fakeApi({
+      list: vi.fn(async () => page([row({ id: 'm0', isRead: false }), row({ id: 'm1', isRead: false })])),
+    })
+    const { useMail } = await loadStore(fake.api)
+    const store = useMail()
+    store.setFolder('unread')
+    await store.refresh()
+
+    await store.setRead('m0', true)
+    expect(store.rows.value.map((r) => r.id)).toEqual(['m1'])
+    expect(store.total.value).toBe(1)
+    expect(store.unreadTotal.value).toBe(1)
+
+    fake.setFlags.mockResolvedValueOnce(failure('DATABASE_ERROR'))
+    await store.setRead('m1', true)
+    expect(store.rows.value.map((r) => r.id)).toEqual(['m1'])
+    expect(store.rows.value[0]?.isRead).toBe(false)
+  })
+
   it('rolls back to the previous value, not to false', async () => {
     // A mail that was *already* starred and whose unstar fails must come back starred.
     const fake = fakeApi({

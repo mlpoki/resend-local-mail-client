@@ -403,7 +403,7 @@ function onRowFocus(index: number): void {
     </footer>
 
     <Teleport to="body">
-      <Transition name="m3-popover">
+      <Transition name="back-to-top-fade">
         <button
           v-if="showBackToTop"
           type="button"
@@ -682,6 +682,25 @@ function onRowFocus(index: number): void {
 .back-to-top .app-icon {
   width: 19px;
   height: 19px;
+}
+
+.back-to-top.back-to-top-fade-enter-active {
+  transition:
+    opacity 220ms var(--md-motion-emphasized),
+    transform 220ms var(--md-motion-emphasized);
+}
+
+.back-to-top.back-to-top-fade-leave-active {
+  transition:
+    opacity 180ms var(--md-motion-exit),
+    transform 180ms var(--md-motion-exit);
+  pointer-events: none;
+}
+
+.back-to-top.back-to-top-fade-enter-from,
+.back-to-top.back-to-top-fade-leave-to {
+  opacity: 0;
+  transform: translateY(10px) scale(0.88);
 }
 
 .page-buttons {

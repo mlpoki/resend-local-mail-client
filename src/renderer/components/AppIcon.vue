@@ -34,6 +34,7 @@ const paths = {
   arrowUp: 'M12 19V5 M5 12l7-7 7 7',
   copy: 'M9 9h10v10H9z M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1',
   mailOpen: 'M3 9l9-6 9 6v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 9l9 6 9-6',
+  mailUnread: 'M3 7v12h18V9 M3 7l9 6 5-3.3 M19 5a2 2 0 1 0 0 .01',
   filter: 'M4 5h16l-6 7v6l-4 2v-8z',
 } as const
 </script>

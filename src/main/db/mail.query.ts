@@ -86,6 +86,8 @@ function folderPredicate(folder: MailFolder): string {
   switch (folder) {
     case 'inbox':
       return 'e.deleted_at IS NULL AND e.is_archived = 0'
+    case 'unread':
+      return 'e.deleted_at IS NULL AND e.is_read = 0'
     case 'archived':
       return 'e.deleted_at IS NULL AND e.is_archived = 1'
     case 'starred':

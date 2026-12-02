@@ -41,6 +41,7 @@ async function savePolling(): Promise<void> {
 
 async function onToggle(
   field:
+    | 'autoDownloadAttachments'
     | 'syncOnLaunch'
     | 'dailyFullScan'
     | 'closeToTray'
@@ -75,6 +76,19 @@ async function onSoundChange(value: string | number): Promise<void> {
     </p>
 
     <AppearanceSettings />
+
+    <section class="card" data-testid="settings-attachments-card">
+      <h3>邮件与附件</h3>
+      <label class="checkbox-row">
+        <input
+          type="checkbox"
+          :checked="store.settings.value.autoDownloadAttachments"
+          data-testid="toggle-auto-download-attachments"
+          @change="onToggle('autoDownloadAttachments', $event)"
+        />
+        <span>默认加载附件（打开邮件时自动下载该邮件的未下载附件）</span>
+      </label>
+    </section>
 
     <section class="card">
       <h3>同步与轮询</h3>

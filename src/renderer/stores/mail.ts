@@ -260,6 +260,8 @@ function belongsToFolder(row: MailRow, current: MailFolder): boolean {
   switch (current) {
     case 'inbox':
       return !row.isArchived
+    case 'unread':
+      return !row.isRead
     case 'archived':
       return row.isArchived
     case 'starred':
