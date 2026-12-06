@@ -74,6 +74,9 @@ const rendererFile = join(__dirname, '../renderer/index.html')
 const rendererUrl = process.env['ELECTRON_RENDERER_URL']
 // Production navigates to the bundled document; development to the dev server.
 const rendererBase = rendererUrl ?? pathToFileURL(rendererFile).href
+const appIcon = app.isPackaged && process.platform === 'win32'
+  ? nativeImage.createFromPath(join(process.resourcesPath, 'app.ico'))
+  : nativeImage.createFromBuffer(createAppIconPng(256))
 
 initAppLogger(join(app.getPath('userData'), 'logs'))
 const logger = getLogger()
@@ -119,7 +122,6 @@ function bringExistingWindowForward(): void {
 }
 
 function createMainWindow(): void {
-  const appIcon = nativeImage.createFromBuffer(createAppIconPng(256))
   const window = new BrowserWindow(buildWindowOptions(preloadPath, appIcon))
   mainWindow = window
 
@@ -193,7 +195,8 @@ function syncStartupRegistration(enabled: boolean): void {
   lastLaunchOnStartup = enabled
   const outcome = applyLaunchOnStartup(enabled, {
     isPackaged: app.isPackaged,
-    execPath: process.execPath,
+    // The portable launcher extracts Electron to a temporary directory.
+    execPath: process.env['PORTABLE_EXECUTABLE_FILE'] ?? process.execPath,
     setLoginItemSettings: (options) => app.setLoginItemSettings(options),
   })
   if (!outcome.applied) {
@@ -225,6 +228,7 @@ function showDesktopNotification(options: {
     title: options.title,
     body: options.body,
     silent: options.silent,
+    icon: appIcon,
   })
   activeNotifications.add(notification)
   const release = () => {
@@ -603,7 +607,7 @@ const hasLock = acquireSingleInstance({
 })
 
 if (hasLock) {
-  if (process.platform === 'win32') {
+  if (app.isPackaged && process.platform === 'win32') {
     app.setAppUserModelId(APP_USER_MODEL_ID)
   }
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')

@@ -3,7 +3,7 @@
  *
  * Launches the built Electron app with a throwaway `--user-data-dir` profile and drives
  * the real renderer over CDP to verify:
- *  - Preload exposes 33 channels and keeps `ipcRenderer` out of renderer;
+ *  - Preload exposes 36 channels and keeps `ipcRenderer` out of renderer;
  *  - Settings defaults (`pollBackgroundSeconds=60`), clamping, rejection of `notifySoundPath`,
  *    known limitations copy, and persistence across restart;
  *  - `launchOnStartup` never writes `electron.exe` into Windows `HKCU\...\Run` in dev mode;
@@ -101,7 +101,7 @@ try {
   await handle.cdp.enableDiagnostics()
   await skipOnboardingIfShown(handle.cdp)
 
-  // 1. Preload surface: 34 methods, no ipcRenderer.
+  // 1. Preload surface: 36 methods, no ipcRenderer.
   const preloadCheck = await handle.cdp.evaluate(`(() => {
     const names = []
     for (const [ns, val] of Object.entries(window.api ?? {})) {
@@ -118,8 +118,8 @@ try {
     }
   })()`)
   record(
-    'preload exposes 34 channels without ipcRenderer',
-    preloadCheck.count === 34 &&
+    'preload exposes 36 channels without ipcRenderer',
+    preloadCheck.count === 36 &&
       preloadCheck.hasPickSound &&
       preloadCheck.hasSoundData &&
       preloadCheck.hasIdentityDelete &&

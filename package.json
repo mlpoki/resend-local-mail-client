@@ -1,7 +1,7 @@
 {
   "name": "resend-local-mail-client",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "main": "out/main/index.cjs",
   "description": "Windows-local Resend mail workbench: catch-all receiving, local archive, search and single-message replies.",
@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
+    "dist": "pnpm build && tsx scripts/generate-windows-icon.ts && electron-builder --win --x64 --publish never",
     "start": "electron .",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json && vue-tsc --noEmit -p tsconfig.web.json",
@@ -57,6 +58,7 @@
     "@types/node": "^22.10.2",
     "@vitejs/plugin-vue": "6.0.10",
     "electron": "45.1.0",
+    "electron-builder": "26.18.0",
     "electron-vite": "6.0.0",
     "jsdom": "26.1.0",
     "tsx": "^4.19.2",

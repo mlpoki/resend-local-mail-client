@@ -4,25 +4,34 @@
 
 **Blocked by:** 14.8、14.7、14.6、14.5、14、13、09、10、05
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## 前置检查（打包前必过）
 
 在制作安装包前，先确认最近几轮（地址管理、回收站、彻底删除、UI 重构）之后全量回归全部绿灯：
 
-- [ ] `pnpm typecheck`、`pnpm test`、`pnpm build` 全绿
-- [ ] 全量 11 套真实 Electron E2E 全绿：`e2e:credentials`、`e2e:credentials:edge`、`e2e:domains`、`e2e:sync`、`e2e:mail-list`、`e2e:attachments`、`e2e:mail-detail`、`e2e:identities`、`e2e:outbound`、`e2e:compose`、`e2e:tray`
+- [x] `pnpm typecheck`、`pnpm test`、`pnpm build` 全绿
+- [x] 全量 11 套真实 Electron E2E 全绿：`e2e:credentials`、`e2e:credentials:edge`、`e2e:domains`、`e2e:sync`、`e2e:mail-list`、`e2e:attachments`、`e2e:mail-detail`、`e2e:identities`、`e2e:outbound`、`e2e:compose`、`e2e:tray`
 
 ## 打包与验收要求
 
-- [ ] `package.json` 版本号更新为 `1.0.0`
-- [ ] 从现有蓝底信封项目 Logo 生成规范多分辨率 Windows `.ico` 图标，统一用于主程序 `.exe`、NSIS 安装向导、开始菜单/桌面快捷方式、任务栏进程图标与 Toast 通知
-- [ ] 配置 `electron-builder`（及 `pnpm dist` 脚本），一次构建产出：
+- [x] `package.json` 版本号更新为 `1.0.0`
+- [x] 从现有蓝底信封项目 Logo 生成规范多分辨率 Windows `.ico` 图标，统一用于主程序 `.exe`、NSIS 安装向导、开始菜单/桌面快捷方式、任务栏进程图标与 Toast 通知
+- [x] 配置 `electron-builder`（及 `pnpm dist` 脚本），一次构建产出：
   - **Windows NSIS 安装包**（支持自定义安装目录、创建桌面与开始菜单快捷方式、卸载保留 `userData`）
   - **Windows 便携版（`portable`）**（免安装单文件或免安装绿色包，可直接运行）
-- [ ] 全新用户配置下：安装后从开始菜单可启动 → 输 Key → 列出域名，全程无开发依赖；便携版同样可正常启动运行
-- [ ] 冷启动 < 3s（`Measure-Command` 记录）
-- [ ] 卸载后 `userData` 保留，重装能读回原有数据
-- [ ] 安装后 toast 显示应用名与图标（不是 "Electron"）；开机自启项指向安装目录的可执行文件
+- [x] 全新用户配置下：安装后从开始菜单可启动 → 输 Key → 列出域名，全程无开发依赖；便携版同样可正常启动运行
+- [x] 冷启动 < 3s（`Measure-Command` 记录）
+- [x] 卸载后 `userData` 保留，重装能读回原有数据
+- [x] 安装后 toast 显示应用名与图标（不是 "Electron"）；开机自启项指向安装目录的可执行文件
 
 **Spec:** D-07
+
+## Comments
+
+- **2026-12-06 构建前回归**。类型检查和构建通过，96 个文件的 1,157 项单测通过。11 套 Electron E2E 共 255 项通过。托盘脚本原先仍期望 34 条 IPC 通道，已跟随 14.8 的 36 条通道契约更新并复跑为 12/12。
+- **2026-12-06 成品**。`pnpm dist` 输出至 `%LOCALAPPDATA%\ResendLocalMail\dist`。NSIS 安装包和免安装单文件均为 Windows x64、版本 1.0.0、未签名。核对了应用包内的 SQLite 原生依赖、三种可执行文件的蓝底信封图标、开始菜单和桌面快捷方式的图标目标与应用标识。
+- **2026-12-06 安装和启动**。使用全新的应用数据目录从自定义安装路径启动。安装版和便携版均可在首启表单输入真实 Key 并列出域名。安装版从开始菜单到窗口显示的 `Measure-Command` 结果为 1,262、988、986 毫秒。便携版首次运行包含解包，到首启页可用约 26.33 秒。
+- **2026-12-06 Windows 集成**。Windows 识别托盘图标，原生关闭动作将窗口隐藏，向应用的通知图标窗口发送左键点击消息后窗口恢复。Windows 通知记录含来信 Toast、应用标识和图标，开始菜单将该标识解析为 `Resend Local Mail`。打开自启时，注册项指向自定义目录中的主程序，关闭后移除。
+- **2026-12-06 卸载和重装**。卸载移除了程序和快捷方式，数据库和加密凭据逐字节保持一致。重新安装后读回 Key、域名和已保存设置。
+- **2026-12-06 NSIS 临时文件错误**。同一个卸载器生成程序从项目目录运行时返回 2，从项目目录外运行时返回 0 并生成卸载器。变化与启动目录中的可执行文件位置一致，两种 `%TEMP%` 都得到了相同结果。将输出目录移至用户本地应用数据目录后，`pnpm dist` 构建成功。

@@ -1,6 +1,8 @@
 allowBuilds:
   esbuild: true
   electron: true
+  # The Windows release uses NSIS, so Squirrel's optional installer is unused.
+  electron-winstaller: false
   # better-sqlite3 13 ships N-API prebuilds and declares no install script
   # (`gypfile: false`), so nothing is compiled here; allowing it only clears
   # pnpm's pending-approval gate.

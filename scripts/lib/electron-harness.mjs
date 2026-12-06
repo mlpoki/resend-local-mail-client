@@ -10,9 +10,10 @@
 
 import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 export const projectRoot = resolve(import.meta.dirname, '..', '..')
 
@@ -90,6 +91,12 @@ export class CdpSession {
     this.consoleMessages = []
     /** Populated by `enableLog`; page-level errors and CSP violations. */
     this.logEntries = []
+    this.socket.addEventListener('close', () => {
+      for (const waiter of this.pending.values()) {
+        waiter.reject(new Error('DevTools socket closed before the response arrived'))
+      }
+      this.pending.clear()
+    })
     this.socket.addEventListener('message', (event) => {
       const payload = JSON.parse(typeof event.data === 'string' ? event.data : event.data.toString())
       if (payload.id === undefined) {
@@ -113,6 +120,9 @@ export class CdpSession {
   }
 
   send(method, params = {}) {
+    if (this.socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('DevTools socket is not open'))
+    }
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
@@ -155,11 +165,12 @@ let electronBinary = null
 
 function candidateBinaries() {
   if (process.env['ELECTRON_EXEC_PATH']) return [process.env['ELECTRON_EXEC_PATH']]
-  const bundled = join(projectRoot, 'node_modules', 'electron', 'dist', 'electron.exe')
+  // Electron prepares its binary on first use after a fresh install.
+  const bundled = createRequire(import.meta.url)('electron')
   const staging = join(tmpdir(), 'resend-e2e-electron')
   const copy = join(staging, 'electron.exe')
   if (!existsSync(copy)) {
-    cpSync(join(projectRoot, 'node_modules', 'electron', 'dist'), staging, { recursive: true })
+    cpSync(dirname(bundled), staging, { recursive: true })
   }
   return [bundled, copy]
 }

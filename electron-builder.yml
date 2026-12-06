@@ -1,0 +1,29 @@
+appId: com.resend.localmail
+extraMetadata:
+  productName: Resend Local Mail
+publish: null
+directories:
+  # NSIS runs a temporary executable from the output directory to build the uninstaller.
+  output: ${env.LOCALAPPDATA}/ResendLocalMail/dist
+# better-sqlite3 ships a Windows N-API prebuild for both Node and Electron.
+npmRebuild: false
+files:
+  - out/**
+extraResources:
+  - from: build/icon.ico
+    to: app.ico
+win:
+  icon: build/icon.ico
+  target:
+    - nsis
+    - portable
+nsis:
+  artifactName: Resend-Local-Mail-${version}-${arch}-setup.${ext}
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false
+portable:
+  artifactName: Resend-Local-Mail-${version}-${arch}-portable.${ext}
+  useZip: true
