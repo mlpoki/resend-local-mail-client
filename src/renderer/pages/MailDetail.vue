@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
+import MailDeleteDialog from '../components/MailDeleteDialog.vue'
 import MailBodyFrame from '../components/MailBodyFrame.vue'
 import {
   addressOf,
@@ -47,6 +48,7 @@ const emit = defineEmits<{
   (event: 'reply', payload: { id: string }): void
 }>()
 
+const deleteTarget = ref<{ id: string } | null>(null)
 const store = useMail()
 const settingsStore = useSettings()
 
@@ -289,8 +291,15 @@ async function restoreFromTrash(): Promise<void> {
           <AppIcon name="trash" />
           删除
         </button>
+        <button type="button" class="m3-button m3-button--text detail-delete-btn"
+          data-testid="detail-permanent-delete" @click="deleteTarget = { id: detail.id }">
+          <AppIcon name="permanentDelete" />
+          彻底删除
+        </button>
       </div>
     </header>
+    <MailDeleteDialog v-if="deleteTarget" :target="deleteTarget"
+      @cancel="deleteTarget = null" @deleted="deleteTarget = null; emit('close')" />
 
     <p v-if="loading" class="state" data-testid="detail-loading">正在读取…</p>
 

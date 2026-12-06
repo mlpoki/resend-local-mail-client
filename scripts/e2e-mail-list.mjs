@@ -391,6 +391,9 @@ async function main() {
   // this observes the click→filter path rather than the channel it calls.
   if (addresses?.ok === true && addresses.data.length > 0) {
     const firstAddress = addresses.data[0]
+    const chipSelector = `[data-testid="address-chip-${firstAddress.address}"]`
+    await waitFor(() => app.cdp.evaluate(`!!document.querySelector(${JSON.stringify(chipSelector)})`),
+      { timeoutMs: 15000, what: 'the synced address chip to render' })
     const beforeClick = await app.cdp.evaluate(
       `document.querySelectorAll('[data-testid="mail-row"]').length`,
     )
@@ -658,7 +661,10 @@ async function main() {
        if (button === null) return JSON.stringify({ unreadBefore, button: false });
 
        button.click();
-       await new Promise((done) => setTimeout(done, 1500));
+       const deadline = performance.now() + 15000;
+       while (performance.now() < deadline && document.querySelector('[data-testid="mail-mark-page-read"]')) {
+         await new Promise((done) => setTimeout(done, 50));
+       }
 
        return JSON.stringify({
          unreadBefore,
@@ -1021,6 +1027,45 @@ async function main() {
       inboxRestored?.ok === true && inboxRestored.data.rows.some((entry) => entry.id === targetId),
       `inbox total=${inboxRestored?.data?.total ?? 'n/a'}`,
     )
+  }
+
+  // The profile belongs to this E2E run. Exercise the native confirmation in Electron.
+  const deleteId = await app.cdp.evaluate(`(() => {
+    const button = document.querySelector('[data-testid^="permanent-delete-"]')
+    button?.click()
+    return button?.closest('[data-id]')?.getAttribute('data-id') ?? null
+  })()`)
+  if (deleteId) {
+    const db = new (requireFromScript('better-sqlite3'))(join(profile, 'database', 'mail.db'), { readonly: true })
+    try {
+      const remoteId = db.prepare('SELECT resend_email_id FROM received_emails WHERE id = ?').pluck().get(deleteId)
+      const dialogSelector = '[data-testid="permanent-delete-dialog"]'
+      await waitFor(() => app.cdp.evaluate(`!!document.querySelector('${dialogSelector}:modal')`),
+        { timeoutMs: 5000, what: 'native permanent-delete dialog' })
+      await app.cdp.evaluate(`document.querySelector('${dialogSelector} button').click()`)
+      record('canceling permanent deletion preserves the message',
+        (await invoke(app.cdp, 'mail.get', { id: deleteId }))?.ok === true, 'cancel returned to list')
+      await app.cdp.evaluate(`document.querySelector('[data-testid="permanent-delete-${deleteId}"]').click()`)
+      await waitFor(() => app.cdp.evaluate(`!!document.querySelector('${dialogSelector}:modal')`),
+        { timeoutMs: 5000, what: 'second confirmation' })
+      await app.cdp.evaluate(`document.querySelector('[data-testid="permanent-delete-confirm"]').click()`)
+      await waitFor(() => app.cdp.evaluate(`!document.querySelector('${dialogSelector}')`),
+        { timeoutMs: 10000, what: 'confirmed permanent deletion' })
+      const gone = await invoke(app.cdp, 'mail.get', { id: deleteId })
+      record('confirmed deletion removes the message from the isolated archive',
+        gone?.ok === false && gone.error.code === 'RECEIVE_FAILED', gone?.error?.code ?? 'unexpected result')
+      for (const full of [false, true]) {
+        const sync = await invoke(app.cdp, 'sync.run', { full })
+        const revived = db.prepare('SELECT 1 FROM received_emails WHERE resend_email_id = ?').get(remoteId)
+        const marked = db.prepare('SELECT 1 FROM deleted_email_tombstones WHERE resend_email_id = ?').get(remoteId)
+        record(`deleted mail stays absent after sync.run (full=${full})`,
+          sync?.ok === true && sync.data.state === 'ok' && !!marked && !revived, `scanned=${sync?.data?.scanned}`)
+      }
+    } finally {
+      db.close()
+    }
+  } else {
+    record('permanent deletion through the list', false, 'no visible mail to confirm')
   }
 
   await stopGracefully(app)

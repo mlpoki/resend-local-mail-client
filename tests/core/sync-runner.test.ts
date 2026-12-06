@@ -147,6 +147,35 @@ describe('sync runner · the happy path', () => {
 })
 
 describe('sync runner · repeating a sync', () => {
+  it.each([false, true])('skips emptied trash on later scans (full=%s)', async (full) => {
+    const { runner, repository, database } = harness({ inbound: [mail()] })
+    await runner.run({ full: false })
+    repository.softDelete('local-1')
+    expect(repository.emptyTrash().deletedCount).toBe(1)
+    expect((await runner.run({ full })).inserted).toBe(0)
+    expect(emailCount(database)).toBe(0)
+  })
+
+  it.each([false, true])('honors deletion while a detail retry is in flight (failure=%s)', async (fail) => {
+    const { database, runner, repository, provider } = harness({ inbound: [mail()] })
+    const get = provider.getInbound.bind(provider)
+    provider.getInbound = async () => { throw new Error('unavailable') }
+    await runner.run({ full: false })
+    expect(emailCount(database)).toBe(1)
+    provider.getInbound = async (id, options) => {
+      repository.permanentDelete('local-1')
+      if (fail) throw new Error('unavailable')
+      return get(id, options)
+    }
+    const retried = await runner.run({ full: true })
+    expect(retried.inserted).toBe(0)
+    expect(emailCount(database)).toBe(0)
+    for (const full of [false, true]) {
+      expect((await runner.run({ full })).state).toBe('ok')
+      expect(emailCount(database)).toBe(0)
+    }
+  })
+
   it('adds nothing on a second and third pass', async () => {
     // The acceptance line "连续触发同步 3 次，行数不变".
     const { database, runner } = harness({

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanupDatabases, freshDatabase } from '../db/temporary-database'
 import { createMailRepository } from '../../src/main/db/mail.repo'
 import type { MailDatabase } from '../../src/main/db'
@@ -77,6 +77,37 @@ function rawEmail(database: MailDatabase, resendEmailId: string) {
     .prepare('SELECT * FROM received_emails WHERE resend_email_id = ?')
     .get(resendEmailId) as Record<string, unknown> | undefined
 }
+
+describe('permanent deletion and database space', () => {
+  it('reclaims pages after commit and skips vacuum on an empty trash or single delete', () => {
+    const database = freshDatabase()
+    const repo = repository(database)
+    const single = repo.saveInbound(detail())
+    const exec = vi.spyOn(database, 'exec')
+    repo.permanentDelete(single.id)
+    repo.emptyTrash()
+    expect(exec).not.toHaveBeenCalledWith('VACUUM')
+    const large = repo.saveInbound(detail({ resendEmailId: 'large', text: 'x'.repeat(250_000) }))
+    const pagesBefore = Number(database.pragma('page_count', { simple: true }))
+    repo.softDelete(large.id)
+    expect(repo.emptyTrash().deletedCount).toBe(1)
+    expect(exec).toHaveBeenCalledWith('VACUUM')
+    expect(Number(database.pragma('page_count', { simple: true }))).toBeLessThan(pagesBefore)
+    expect(repo.knownIds()).toEqual(new Set(['re-1', 'large']))
+  })
+
+  it('warns on a vacuum failure and preserves the committed deletion', () => {
+    const database = freshDatabase()
+    const warn = vi.fn()
+    const repo = createMailRepository({ database, warn })
+    repo.softDelete(repo.saveInbound(detail()).id)
+    vi.spyOn(database, 'exec').mockImplementationOnce(() => { throw new Error('disk full') })
+    expect(repo.emptyTrash().deletedCount).toBe(1)
+    expect(warn).toHaveBeenCalledOnce()
+    expect(rawEmail(database, 're-1')).toBeUndefined()
+    expect(repo.knownIds().has('re-1')).toBe(true)
+  })
+})
 
 describe('mail repository · inserting one mail', () => {
   it('writes the row with its body, headers and search text', () => {

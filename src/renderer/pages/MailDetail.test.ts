@@ -45,6 +45,8 @@ function detail(overrides: Partial<MailDetailData> = {}): MailDetailData {
 }
 
 interface Harness {
+  onClose: ReturnType<typeof vi.fn>
+  permanentDelete: ReturnType<typeof vi.fn>
   root: HTMLElement
   openLink: ReturnType<typeof vi.fn>
   download: ReturnType<typeof vi.fn>
@@ -105,8 +107,10 @@ async function mount(
     data: { ...DEFAULT_SETTINGS, autoDownloadAttachments: options.autoDownloadAttachments ?? false },
   }))
 
+  const onClose = vi.fn()
+  const permanentDelete = vi.fn(async () => ({ ok: true, data: { filesDeleted: 0 } }))
   const api = {
-    mail: { get, openLink, setFlags: async () => ({ ok: true as const, data: undefined }) },
+    mail: { get, openLink, permanentDelete, setFlags: async () => ({ ok: true as const, data: undefined }) },
     attachment: { download, reveal: async () => ({ ok: true as const, data: undefined }) },
     address: { list: async () => ({ ok: true as const, data: [] }) },
     settings: { get: settingsGet },
@@ -119,7 +123,7 @@ async function mount(
   const onReply = vi.fn()
   let current = payload
   const app = createApp({
-    render: () => h(MailDetail, { mailId: current.id, onReply }),
+    render: () => h(MailDetail, { mailId: current.id, onReply, onClose }),
   })
   app.mount(root)
   await flush()
@@ -128,6 +132,7 @@ async function mount(
     root.querySelector(`[data-testid="${testid}"]`)
 
   const harness: Harness = {
+    onClose, permanentDelete,
     root,
     openLink,
     download,
@@ -176,6 +181,22 @@ async function flush(): Promise<void> {
 }
 
 let harness: Harness | null = null
+
+it('closes the detail only after confirmed permanent deletion succeeds', async () => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  harness = await mount(detail())
+  await harness.click('detail-permanent-delete')
+  const dialog = document.querySelector<HTMLDialogElement>('[data-testid="permanent-delete-dialog"]')!
+  dialog.querySelector<HTMLButtonElement>('button')!.click()
+  await flush()
+  expect(harness.onClose).not.toHaveBeenCalled()
+  expect(harness.permanentDelete).not.toHaveBeenCalled()
+  await harness.click('detail-permanent-delete')
+  document.querySelector<HTMLButtonElement>('[data-testid="permanent-delete-confirm"]')!.click()
+  await flush()
+  expect(harness.permanentDelete).toHaveBeenCalledWith({ id: 'm1' })
+  expect(harness.onClose).toHaveBeenCalledOnce()
+})
 
 beforeEach(() => {
   vi.restoreAllMocks()
@@ -436,6 +457,7 @@ describe('batch and auto attachment loading', () => {
       'detail-mark-read',
       'detail-load-attachments',
       'detail-delete',
+      'detail-permanent-delete',
     ])
 
     await harness.click('detail-load-attachments')

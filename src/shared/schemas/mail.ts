@@ -15,6 +15,12 @@ export const mailGetInput = z.strictObject({
   id: z.string().min(1),
 })
 
+export const mailPermanentDeleteInput = mailGetInput
+export type MailPermanentDeleteInput = z.infer<typeof mailPermanentDeleteInput>
+export interface MailPermanentDeleteOutput {
+  filesDeleted: number
+}
+
 export const mailSetFlagsInput = z.strictObject({
   id: z.string().min(1),
   isRead: z.boolean().optional(),

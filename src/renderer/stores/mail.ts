@@ -116,7 +116,11 @@ function filterInput(): { folder: MailFolder; limit: MailPageSize; address?: str
   }
 }
 
+let pageRequest = 0
+
 function resetPagination(): void {
+  pageRequest++
+  loading.value = false
   pageIndex.value = 1
   pageCursors.value = [null]
   nextCursor.value = null
@@ -141,37 +145,28 @@ async function refresh(): Promise<void> {
     loading.value = false
     return
   }
-  loading.value = true
   resetPagination()
-  try {
-    const page = await callIpc<PageData>(() => bridge().mail.list(filterInput()))
-    rows.value = page.rows
-    total.value = page.total
-    unreadTotal.value = page.unreadTotal
-    nextCursor.value = page.nextCursor
-    if (page.nextCursor !== null) {
-      pageCursors.value = [null, page.nextCursor]
-    }
-    loaded.value = true
-    error.value = null
-  } catch (failure) {
-    error.value = toError(failure)
-    // Rows are deliberately kept: a failed read says nothing about what the archive holds.
-  } finally {
-    loading.value = false
-  }
+  await fetchPageAt(1, null)
 
   // Independent of the page's success: a failed page read still leaves the chip list worth
   // refreshing, and a failed chip read must not blank a good page.
   await refreshAddresses()
 }
 
-async function fetchPageAt(targetIndex: number, cursor: string | null): Promise<boolean> {
-  if (!window.api || loading.value || loadingMore.value) return false
-  loading.value = true
+async function fetchPageAt(targetIndex: number, cursor: string | null, silent = false): Promise<boolean> {
+  if (!window.api) return false
+  const request = ++pageRequest
+  loading.value = !silent
   try {
-    const input = cursor === null ? filterInput() : { ...filterInput(), cursor }
-    const page = await callIpc<PageData>(() => bridge().mail.list(input))
+    let page: PageData
+    while (true) {
+      const input = cursor === null ? filterInput() : { ...filterInput(), cursor }
+      page = await callIpc<PageData>(() => bridge().mail.list(input))
+      if (request !== pageRequest) return false
+      if (!silent || page.rows.length > 0 || targetIndex === 1) break
+      targetIndex--
+      cursor = pageCursors.value[targetIndex - 1] ?? null
+    }
     rows.value = page.rows
     total.value = page.total
     unreadTotal.value = page.unreadTotal
@@ -186,11 +181,18 @@ async function fetchPageAt(targetIndex: number, cursor: string | null): Promise<
     error.value = null
     return true
   } catch (failure) {
-    error.value = toError(failure)
+    if (request === pageRequest) error.value = toError(failure)
     return false
   } finally {
-    loading.value = false
+    if (request === pageRequest) loading.value = false
   }
+}
+
+async function refillCurrentPage(): Promise<void> {
+  await Promise.all([
+    fetchPageAt(pageIndex.value, pageCursors.value[pageIndex.value - 1] ?? null, true),
+    refreshAddresses(),
+  ])
 }
 
 async function nextPage(): Promise<void> {
@@ -222,12 +224,14 @@ function setPageSize(size: MailPageSize): Promise<void> {
 /** Appends the next page. A no-op before the first page, or when there is no next page. */
 async function loadMore(): Promise<void> {
   const cursor = nextCursor.value
-  if (!window.api || cursor === null || loadingMore.value) return
+  if (!window.api || cursor === null || loading.value || loadingMore.value) return
+  const request = ++pageRequest
   loadingMore.value = true
   try {
     const page = await callIpc<PageData>(() =>
       bridge().mail.list({ ...filterInput(), cursor }),
     )
+    if (request !== pageRequest) return
     // Append rather than replace: this is a continuation, and replacing would make the list
     // jump back to the top under the user's scroll position.
     rows.value = [...rows.value, ...page.rows]
@@ -236,7 +240,7 @@ async function loadMore(): Promise<void> {
     nextCursor.value = page.nextCursor
     error.value = null
   } catch (failure) {
-    error.value = toError(failure)
+    if (request === pageRequest) error.value = toError(failure)
   } finally {
     loadingMore.value = false
   }
@@ -302,6 +306,7 @@ async function writeFlag(
 
   const optimistic: MailRow = { ...previous, ...patch }
   const stays = belongsToFolder(optimistic, folder.value)
+  const request = stays ? pageRequest : ++pageRequest
   const nextRows = [...rows.value]
   if (stays) nextRows[index] = optimistic
   else nextRows.splice(index, 1)
@@ -316,14 +321,19 @@ async function writeFlag(
 
   try {
     await callIpc<unknown>(() => bridge().mail.setFlags({ id, ...patch }))
+    if (!stays) await refillCurrentPage()
     return { ok: true }
   } catch (failure) {
     // Roll back to what the store *was*: the rows, and both counts. Not `false`, not "flip it
     // again" — the difference only shows on a mail that was already in the target state, which
     // is exactly the case a naive rollback gets wrong.
-    rows.value = snapshot.rows
-    total.value = snapshot.total
-    unreadTotal.value = snapshot.unread
+    if (request === pageRequest) {
+      rows.value = snapshot.rows
+      total.value = snapshot.total
+      unreadTotal.value = snapshot.unread
+    } else {
+      await refillCurrentPage()
+    }
 
     const code = failure instanceof IpcFailure ? failure.code : 'UNKNOWN_ERROR'
     // §8 gives each code its own copy; `DATABASE_ERROR` points at the log path, which is the
@@ -356,8 +366,7 @@ function setArchived(id: string, isArchived: boolean): Promise<FlagOutcome> {
   return writeFlag(id, { isArchived })
 }
 
-/** Moves one mail to trash (`deleted_at`), updating the visible list optimistically. */
-async function softDelete(id: string): Promise<FlagOutcome> {
+async function removeRow(id: string, action: 'softDelete' | 'restore' | 'permanentDelete'): Promise<FlagOutcome> {
   if (!window.api) return { ok: false, code: 'UNKNOWN_ERROR' }
 
   const index = rows.value.findIndex((row) => row.id === id)
@@ -365,7 +374,10 @@ async function softDelete(id: string): Promise<FlagOutcome> {
   const snapshot = { rows: rows.value, total: total.value, unread: unreadTotal.value }
   actionError.value = null
 
-  if (previous !== undefined && folder.value !== 'trash') {
+  const leavesView = previous !== undefined && (action === 'permanentDelete' ||
+    (action === 'restore' ? folder.value === 'trash' : folder.value !== 'trash'))
+  const request = leavesView ? ++pageRequest : pageRequest
+  if (leavesView) {
     const nextRows = [...rows.value]
     nextRows.splice(index, 1)
     rows.value = nextRows
@@ -376,47 +388,18 @@ async function softDelete(id: string): Promise<FlagOutcome> {
   }
 
   try {
-    await callIpc<unknown>(() => bridge().mail.softDelete({ id }))
-    void refreshAddresses()
+    await callIpc<unknown>(() => bridge().mail[action]({ id }))
+    if (leavesView) await refillCurrentPage()
+    else await refreshAddresses()
     return { ok: true }
   } catch (failure) {
-    rows.value = snapshot.rows
-    total.value = snapshot.total
-    unreadTotal.value = snapshot.unread
-    const code = failure instanceof IpcFailure ? failure.code : 'UNKNOWN_ERROR'
-    actionError.value =
-      failure instanceof IpcFailure ? describeCode(failure.code) : describeFailure(failure)
-    return { ok: false, code }
-  }
-}
-
-/** Restores one mail from trash (`deleted_at = NULL`). */
-async function restore(id: string): Promise<FlagOutcome> {
-  if (!window.api) return { ok: false, code: 'UNKNOWN_ERROR' }
-
-  const index = rows.value.findIndex((row) => row.id === id)
-  const previous = index === -1 ? undefined : rows.value[index]
-  const snapshot = { rows: rows.value, total: total.value, unread: unreadTotal.value }
-  actionError.value = null
-
-  if (previous !== undefined && folder.value === 'trash') {
-    const nextRows = [...rows.value]
-    nextRows.splice(index, 1)
-    rows.value = nextRows
-    total.value = Math.max(0, snapshot.total - 1)
-    if (isUnread(previous)) {
-      unreadTotal.value = Math.max(0, snapshot.unread - 1)
+    if (request === pageRequest) {
+      rows.value = snapshot.rows
+      total.value = snapshot.total
+      unreadTotal.value = snapshot.unread
+    } else {
+      await refillCurrentPage()
     }
-  }
-
-  try {
-    await callIpc<unknown>(() => bridge().mail.restore({ id }))
-    void refreshAddresses()
-    return { ok: true }
-  } catch (failure) {
-    rows.value = snapshot.rows
-    total.value = snapshot.total
-    unreadTotal.value = snapshot.unread
     const code = failure instanceof IpcFailure ? failure.code : 'UNKNOWN_ERROR'
     actionError.value =
       failure instanceof IpcFailure ? describeCode(failure.code) : describeFailure(failure)
@@ -466,10 +449,14 @@ async function setAddressPreference(
 }
 
 /** Reads the address chips. Keeps the last good list on failure, for the same reason. */
+let addressRequest = 0
+
 async function refreshAddresses(): Promise<void> {
   if (!window.api) return
   try {
-    addresses.value = await callIpc<AddressEntry[]>(() => bridge().address.list())
+    const request = ++addressRequest
+    const entries = await callIpc<AddressEntry[]>(() => bridge().address.list())
+    if (request === addressRequest) addresses.value = entries
   } catch {
     // Deliberately quiet: the chips are a filter aid, and a banner for "could not list
     // addresses" would sit next to a list that is working.
@@ -569,6 +556,7 @@ async function markPageRead(): Promise<BulkOutcome> {
         : describeFailure(firstFailure)
   }
 
+  if (marked > 0 && folder.value === 'unread') await refillCurrentPage()
   return { ok: failed === 0, marked, failed }
 }
 
@@ -599,6 +587,7 @@ export interface MailState {
   readonly hasMore: Readonly<typeof hasMore>
   readonly error: Readonly<typeof error>
   readonly actionError: Readonly<typeof actionError>
+  refillCurrentPage(): Promise<void>
   refresh(): Promise<void>
   loadMore(): Promise<void>
   nextPage(): Promise<void>
@@ -612,6 +601,7 @@ export interface MailState {
   setRead(id: string, isRead: boolean): Promise<FlagOutcome>
   setStarred(id: string, isStarred: boolean): Promise<FlagOutcome>
   setArchived(id: string, isArchived: boolean): Promise<FlagOutcome>
+  permanentDelete(id: string): Promise<FlagOutcome>
   softDelete(id: string): Promise<FlagOutcome>
   restore(id: string): Promise<FlagOutcome>
   emptyTrash(): Promise<{ ok: boolean; deletedCount: number }>
@@ -642,6 +632,7 @@ const state: MailState = {
   error,
   actionError,
   refresh,
+  refillCurrentPage,
   loadMore,
   nextPage,
   prevPage,
@@ -654,8 +645,9 @@ const state: MailState = {
   setRead,
   setStarred,
   setArchived,
-  softDelete,
-  restore,
+  softDelete: (id) => removeRow(id, 'softDelete'),
+  restore: (id) => removeRow(id, 'restore'),
+  permanentDelete: (id) => removeRow(id, 'permanentDelete'),
   emptyTrash,
   setAddressPreference,
   markPageRead,

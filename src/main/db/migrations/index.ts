@@ -2,6 +2,8 @@ import type { Migration } from '../migrate'
 import { baselineMigration } from './0001_baseline'
 import { addressPreferencesMigration } from './0002_address_preferences'
 
+import { deletedEmailTombstonesMigration } from './0003_deleted_email_tombstones'
+
 /**
  * Every migration, in apply order.
  *
@@ -12,4 +14,5 @@ import { addressPreferencesMigration } from './0002_address_preferences'
 export const MIGRATIONS: readonly Migration[] = [
   baselineMigration,
   addressPreferencesMigration,
+  deletedEmailTombstonesMigration,
 ]

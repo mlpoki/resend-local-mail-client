@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
+import MailDeleteDialog from './MailDeleteDialog.vue'
 import ThemeSelect from './ThemeSelect.vue'
 import {
   isTypingTarget,
@@ -14,6 +15,7 @@ import { copyText, openContextMenu, showToast } from '../stores/context-menu'
 import { MAIL_PAGE_SIZES, useMail, type MailPageSize, type MailRow } from '../stores/mail'
 import { useSync } from '../stores/sync'
 
+const deleteTarget = ref<{ id: string } | null>(null)
 const store = useMail()
 const sync = useSync()
 
@@ -32,7 +34,8 @@ const pageSizeOptions = MAIL_PAGE_SIZES.map((size) => ({
 }))
 
 onMounted(() => {
-  void store.refresh()
+  if (store.pageIndex.value > 1) void store.refillCurrentPage()
+  else void store.refresh()
 })
 
 let lastSyncedMailCount: number | null = null
@@ -169,6 +172,12 @@ async function onPageSizeChange(value: string | number): Promise<void> {
 }
 
 function openRowMenu(row: MailRow, event: MouseEvent): void {
+  const permanentAction = {
+    label: '彻底删除',
+    icon: 'permanentDelete' as const,
+    danger: true,
+    action: () => { deleteTarget.value = { id: row.id } },
+  }
   const isTrash = store.folder.value === 'trash'
   if (isTrash) {
     openContextMenu(event, [
@@ -185,6 +194,7 @@ function openRowMenu(row: MailRow, event: MouseEvent): void {
           if (outcome.ok) showToast('已恢复邮件')
         },
       },
+      permanentAction,
       { type: 'divider' },
       {
         label: '复制',
@@ -259,6 +269,7 @@ function openRowMenu(row: MailRow, event: MouseEvent): void {
         if (outcome.ok) showToast('已移至回收站')
       },
     },
+    permanentAction,
   ])
 }
 
@@ -330,6 +341,9 @@ function onRowFocus(index: number): void {
     <p v-if="store.error.value !== null" class="read-error m3-fade-in" role="status" data-testid="mail-read-error">
       列表没能刷新（<code>{{ store.error.value.code }}</code>），下面是上次读到的内容。
     </p>
+
+    <MailDeleteDialog v-if="deleteTarget" :target="deleteTarget"
+      @cancel="deleteTarget = null" @deleted="deleteTarget = null" />
 
     <ol
       v-if="store.rows.value.length > 0"
@@ -411,6 +425,10 @@ function onRowFocus(index: number): void {
               <AppIcon name="trash" />
             </button>
           </template>
+          <button type="button" class="icon delete m3-button m3-button--text" title="彻底删除" aria-label="彻底删除"
+            :data-testid="`permanent-delete-${row.id}`" @click.stop="deleteTarget = { id: row.id }">
+            <AppIcon name="permanentDelete" />
+          </button>
         </span>
       </li>
     </ol>

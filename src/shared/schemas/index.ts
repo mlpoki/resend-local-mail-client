@@ -7,6 +7,7 @@ import { syncRunInput } from './sync'
 import {
   mailGetInput,
   mailListInput,
+  mailPermanentDeleteInput,
   mailSetFlagsInput,
 } from './mail'
 import { addressListInput, addressSetPreferenceInput } from './address'
@@ -48,6 +49,7 @@ export const CHANNEL_INPUT_SCHEMAS: Record<IpcChannel, ZodType> = {
   'mail.setFlags': mailSetFlagsInput,
   'mail.softDelete': mailGetInput,
   'mail.restore': mailGetInput,
+  'mail.permanentDelete': mailPermanentDeleteInput,
   'mail.emptyTrash': noInput,
   'address.list': addressListInput,
   'address.setPreference': addressSetPreferenceInput,

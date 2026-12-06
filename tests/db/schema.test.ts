@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MailDatabase } from '../../src/main/db'
+import { deletedEmailTombstonesMigration } from '../../src/main/db/migrations/0003_deleted_email_tombstones'
 import { freshDatabase } from './temporary-database'
 
 function now(): string {
@@ -50,6 +51,13 @@ function rowidOf(database: MailDatabase, id: string): number {
 }
 
 describe('baseline schema', () => {
+  it('can reapply the tombstone migration without losing a deletion', () => {
+    const database = freshDatabase()
+    database.prepare('INSERT INTO deleted_email_tombstones VALUES (?, ?)').run('deleted', now())
+    deletedEmailTombstonesMigration.up(database)
+    expect(database.prepare('SELECT resend_email_id FROM deleted_email_tombstones').pluck().all()).toEqual(['deleted'])
+  })
+
   it('has every table from v1-scope §4', () => {
     const database = freshDatabase()
     // FTS5 materialises its own `email_fts_*` shadow tables; they are SQLite
@@ -64,6 +72,7 @@ describe('baseline schema', () => {
       'address_preferences',
       'attachments',
       'audit_logs',
+      'deleted_email_tombstones',
       'domains',
       'email_fts',
       'email_recipients',
@@ -80,6 +89,7 @@ describe('baseline schema', () => {
   it('keeps the §4 column names and order for every table', () => {
     const database = freshDatabase()
     const expected: Record<string, string[]> = {
+      deleted_email_tombstones: ['resend_email_id', 'deleted_at'],
       address_preferences: ['address', 'pinned_at', 'is_hidden', 'updated_at'],
       schema_meta: ['key', 'value'],
       settings: ['key', 'value'],

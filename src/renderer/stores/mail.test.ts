@@ -169,6 +169,66 @@ describe('loading a page', () => {
 })
 
 describe('paging', () => {
+  it.each([
+    ['softDelete', 'inbox'], ['restore', 'trash'], ['permanentDelete', 'unread'],
+  ] as const)('refills after %s and refreshes the address counts', async (action, folder) => {
+    const fake = fakeApi()
+    const write = vi.fn(async () => ({ ok: true, data: {} }))
+    Object.assign(fake.api.mail, { [action]: write })
+    fake.list.mockResolvedValueOnce(page([row({ id: 'a' })], 'after-a'))
+      .mockResolvedValueOnce(page([row({ id: 'b' })], 'after-b'))
+    const { useMail } = await loadStore(fake.api)
+    const store = useMail()
+    store.setFolder(folder)
+    await store.refresh()
+    await store[action]('a')
+    expect(write).toHaveBeenCalledWith({ id: 'a' })
+    expect(fake.addresses).toHaveBeenCalledTimes(2)
+    expect(store.rows.value.map((r) => r.id)).toEqual(['b'])
+    await store.nextPage()
+    expect(fake.list).toHaveBeenLastCalledWith({ folder, limit: 20, cursor: 'after-b' })
+  })
+
+  it('discards an older refill that completes after a newer removal', async () => {
+    const fake = fakeApi()
+    let finish!: (reply: ReturnType<typeof page>) => void
+    let started!: () => void
+    const reading = new Promise<void>((resolve) => { started = resolve })
+    fake.list.mockResolvedValueOnce(page([row({ id: 'a' }), row({ id: 'b' })]))
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; started() }))
+      .mockResolvedValueOnce(page([row({ id: 'c' })]))
+    const { useMail } = await loadStore(fake.api)
+    const store = useMail()
+    await store.refresh()
+    const first = store.setArchived('a', true)
+    await reading
+    await store.setArchived('b', true)
+    finish(page([row({ id: 'b' }), row({ id: 'c' })], 'obsolete'))
+    await first
+    expect(store.rows.value.map((r) => r.id)).toEqual(['c'])
+    expect(store.hasNextPage.value).toBe(false)
+  })
+
+  it('refills from the current cursor and steps back when the last page empties', async () => {
+    const fake = fakeApi()
+    fake.list.mockResolvedValueOnce(page([row({ id: 'a' })], 'after-a'))
+      .mockResolvedValueOnce(page([row({ id: 'b' })], 'after-b'))
+      .mockResolvedValueOnce(page([row({ id: 'c' })]))
+      .mockResolvedValueOnce(page([]))
+      .mockResolvedValueOnce(page([row({ id: 'a' })]))
+    const { useMail } = await loadStore(fake.api)
+    const store = useMail()
+    await store.refresh()
+    await store.nextPage()
+    await store.setArchived('b', true)
+    expect(fake.list).toHaveBeenLastCalledWith({ folder: 'inbox', limit: 20, cursor: 'after-a' })
+    expect(store.rows.value.map((r) => r.id)).toEqual(['c'])
+    expect(store.hasNextPage.value).toBe(false)
+    await store.setArchived('c', true)
+    expect(store.pageIndex.value).toBe(1)
+    expect(store.rows.value.map((r) => r.id)).toEqual(['a'])
+  })
+
   it('appends the next page and remembers the cursor', async () => {
     const fake = fakeApi({
       list: vi
@@ -300,6 +360,7 @@ describe('optimistic flags', () => {
     const { useMail } = await loadStore(fake.api)
     const store = useMail()
     await store.refresh()
+    fake.list.mockResolvedValueOnce(page([row({ id: 'm1', isRead: true })]))
     expect(store.total.value).toBe(2)
     expect(store.unreadTotal.value).toBe(1)
 
@@ -359,6 +420,7 @@ describe('optimistic flags', () => {
     const store = useMail()
     store.setFolder('archived')
     await store.refresh()
+    fake.list.mockResolvedValueOnce(page([]))
 
     await store.setArchived('m0', false)
 
@@ -376,6 +438,7 @@ describe('optimistic flags', () => {
     const store = useMail()
     store.setFolder('starred')
     await store.refresh()
+    fake.list.mockResolvedValueOnce(page([]))
 
     await store.setStarred('m0', false)
 
@@ -390,6 +453,7 @@ describe('optimistic flags', () => {
     const store = useMail()
     store.setFolder('unread')
     await store.refresh()
+    fake.list.mockResolvedValueOnce(page([row({ id: 'm1' })]))
 
     await store.setRead('m0', true)
     expect(store.rows.value.map((r) => r.id)).toEqual(['m1'])

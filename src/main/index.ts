@@ -10,7 +10,7 @@ import {
   shell,
   Tray,
 } from 'electron'
-import { rm } from 'node:fs/promises'
+import { unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { auditAction, createAuditWriter } from './core/audit'
@@ -260,7 +260,10 @@ function buildServices(archive: MailDatabase): AppServices {
   const audit = createAuditWriter({ database: archive })
   const domainRepository = createDomainRepository({ database: archive })
   const identityRepository = createIdentityRepository({ database: archive })
-  const mailRepository = createMailRepository({ database: archive })
+  const mailRepository = createMailRepository({
+    database: archive,
+    warn: (error) => logger.warn({ module: 'database', operation: 'vacuum', error }),
+  })
   const outboundRepository = createOutboundRepository({ database: archive })
   const attachmentRepository = createAttachmentRepository({ database: archive })
   const syncState = createSyncStateRepository({ database: archive })
@@ -449,9 +452,7 @@ function buildServices(archive: MailDatabase): AppServices {
       // §7.9: a flag write is a user write, so it lands in `audit_logs` like the others.
       audit,
       logger: logger.child('mail'),
-      unlinkFile: async (filePath) => {
-        await rm(filePath, { force: true })
-      },
+      unlinkFile: unlink,
     }),
     ...createAddressHandlers({
       database: archive,

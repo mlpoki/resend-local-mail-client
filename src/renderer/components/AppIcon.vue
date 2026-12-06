@@ -23,6 +23,7 @@ const paths = {
   upload: 'M12 16V3m-5 5 5-5 5 5 M4 15v6h16v-6',
   image: 'M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M15 8h.01',
   palette: 'M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1-3.7 2 2 0 0 1 1-3.7h2c3 0 4-2.1 4-4.1C21 6 17 3 12 3z M7 11h.01 M10 7h.01 M15 7h.01',
+  permanentDelete: 'M3 6h18 M8 6V4h8v2 M6 6l1 14h10l1-14 M10 10l4 6m0-6-4 6',
   trash: 'M3 6h18 M8 6V4h8v2 M6 6l1 14h10l1-14 M10 11v5 M14 11v5',
   chevronDown: 'M6 9l6 6 6-6',
   chevronRight: 'M9 6l6 6-6 6',

@@ -57,12 +57,16 @@ async function mountMailList() {
       },
     }
   })
+  const permanentDelete = vi.fn(async ({ id }: { id: string }) => {
+    rows.splice(rows.findIndex((row) => row.id === id), 1)
+    return { ok: true, data: { filesDeleted: 0 } }
+  })
   const addresses = vi.fn(async () => ({ ok: true as const, data: [] }))
   const setFlags = vi.fn(async () => ({ ok: true as const, data: rows[0] }))
 
   Object.assign(window, {
     api: {
-      mail: { list, setFlags },
+      mail: { list, setFlags, permanentDelete },
       address: { list: addresses },
     },
   })
@@ -91,7 +95,7 @@ async function mountMailList() {
     scroller.remove()
   }
 
-  return { scroller, scrollToSpy, onReply }
+  return { scroller, scrollToSpy, onReply, permanentDelete }
 }
 
 describe('MailList pagination, back-to-top and context menu', () => {
@@ -124,6 +128,38 @@ describe('MailList pagination, back-to-top and context menu', () => {
     visibleBackBtn.click()
     expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' })
   })
+
+  it.each(['inbox', 'unread', 'starred', 'archived', 'trash'] as const)(
+    'confirms row and menu deletion in %s', async (folder) => {
+      HTMLDialogElement.prototype.showModal = function () { this.open = true }
+      const { scroller, permanentDelete } = await mountMailList()
+      const store = (await import('../stores/mail')).useMail()
+      store.setFolder(folder)
+      await store.refresh()
+      await flush()
+      scroller.querySelector<HTMLButtonElement>('[data-testid="permanent-delete-m-1"]')!.click()
+      await flush()
+      const dialog = document.querySelector<HTMLDialogElement>('[data-testid="permanent-delete-dialog"]')!
+      expect(dialog.textContent).toContain('将彻底删除这封邮件及其本地附件')
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+      await flush()
+      expect(document.querySelector('[data-testid="permanent-delete-dialog"]')).toBeNull()
+      expect(permanentDelete).not.toHaveBeenCalled()
+
+      scroller.querySelector('[data-testid="mail-row"]')!.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+      )
+      await flush()
+      const menu = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      menu.find((item) => item.textContent?.includes('彻底删除'))!.click()
+      await flush()
+      expect(permanentDelete).not.toHaveBeenCalled()
+      document.querySelector<HTMLButtonElement>('[data-testid="permanent-delete-confirm"]')!.click()
+      await flush()
+      expect(permanentDelete).toHaveBeenCalledWith({ id: 'm-1' })
+      expect(scroller.querySelector('[data-testid="permanent-delete-m-1"]')).toBeNull()
+    },
+  )
 
   it('opens row context menu with reply action and copy submenu', async () => {
     const { scroller, onReply } = await mountMailList()

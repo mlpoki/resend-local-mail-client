@@ -4,7 +4,10 @@ import AppIcon from './AppIcon.vue'
 import MailList from './MailList.vue'
 import { FOLDER_TABS } from './mail-list-format'
 import { inboxEmptyTitle, inboxGuide } from './inbox-guide'
+import { callIpc, describeFailure } from '../lib/api'
+import { bridge } from '../lib/bridge'
 import { showToast } from '../stores/context-menu'
+import MailDeleteDialog from './MailDeleteDialog.vue'
 import { useMail } from '../stores/mail'
 
 const props = defineProps<{
@@ -40,20 +43,15 @@ const emptyTitle = computed(() =>
 
 const showEmpty = computed(() => props.mailCount === null || props.mailCount === 0)
 const unreadOnScreen = computed(() => mail.rows.value.filter((row) => !row.isRead).length)
-const confirmEmptyOpen = ref(false)
-const emptyingTrash = ref(false)
+const trashCount = ref<number | null>(null)
 
-async function confirmEmptyTrash(): Promise<void> {
-  if (emptyingTrash.value) return
-  emptyingTrash.value = true
+async function openEmptyTrash(): Promise<void> {
   try {
-    const outcome = await mail.emptyTrash()
-    confirmEmptyOpen.value = false
-    if (outcome.ok) {
-      showToast(`已清空回收站（共 ${String(outcome.deletedCount)} 封）`)
-    }
-  } finally {
-    emptyingTrash.value = false
+    // Emptying trash includes mail outside the current search or address filter.
+    const page = await callIpc<{ total: number }>(() => bridge().mail.list({ folder: 'trash', limit: 1 }))
+    if (mail.folder.value === 'trash' && page.total > 0) trashCount.value = page.total
+  } catch (error) {
+    showToast(describeFailure(error))
   }
 }
 </script>
@@ -85,7 +83,7 @@ async function confirmEmptyTrash(): Promise<void> {
           type="button"
           class="m3-button m3-button--text empty-trash-btn"
           data-testid="mail-empty-trash"
-          @click="confirmEmptyOpen = true"
+          @click="openEmptyTrash"
         >
           <AppIcon name="trash" />
           清空回收站
@@ -136,44 +134,8 @@ async function confirmEmptyTrash(): Promise<void> {
       <MailList @open="emit('open', $event)" @reply="emit('reply', $event)" />
     </div>
 
-    <Teleport to="body">
-      <Transition name="m3-dialog">
-        <div
-          v-if="confirmEmptyOpen"
-          class="trash-dialog-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="empty-trash-title"
-          @click.self="confirmEmptyOpen = false"
-        >
-          <div class="m3-dialog-card trash-dialog">
-            <h3 id="empty-trash-title">确认清空回收站？</h3>
-            <p class="trash-dialog-desc">
-              将从本地归档与附件目录中永久删除回收站里的全部 {{ mail.total.value }} 封邮件，此操作不可撤销。
-            </p>
-            <div class="trash-dialog-actions">
-              <button
-                type="button"
-                class="m3-button m3-button--text"
-                :disabled="emptyingTrash"
-                @click="confirmEmptyOpen = false"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                class="m3-button danger-confirm-btn"
-                data-testid="mail-empty-trash-confirm"
-                :disabled="emptyingTrash"
-                @click="confirmEmptyTrash"
-              >
-                {{ emptyingTrash ? '清空中…' : '确认清空' }}
-              </button>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
+    <MailDeleteDialog v-if="trashCount !== null" :target="{ count: trashCount }"
+      @cancel="trashCount = null" @deleted="trashCount = null" />
   </section>
 </template>
 
@@ -288,49 +250,4 @@ h2 {
   background: var(--md-danger-bg);
 }
 
-.trash-dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgb(0 0 0 / 48%);
-  backdrop-filter: blur(4px);
-}
-
-.trash-dialog {
-  width: min(440px, 100%);
-  padding: 22px 24px;
-  border: 1px solid var(--md-glass-border, var(--md-hairline));
-  border-radius: var(--md-radius-workspace);
-  background: var(--md-popover-bg, var(--md-surface-workspace));
-  backdrop-filter: var(--md-glass-filter, none);
-  box-shadow: 0 18px 42px rgb(0 0 0 / 26%);
-}
-
-.trash-dialog h3 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 650;
-}
-
-.trash-dialog-desc {
-  margin: 10px 0 0;
-  color: var(--md-text-secondary);
-  font-size: 13px;
-  line-height: 1.55;
-}
-
-.trash-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 18px;
-}
-
-.danger-confirm-btn {
-  background: var(--md-danger-text);
-  color: #ffffff;
-}
 </style>

@@ -30,6 +30,7 @@ export const IPC_CHANNELS = [
   'mail.setFlags',
   'mail.softDelete',
   'mail.restore',
+  'mail.permanentDelete',
   'mail.emptyTrash',
   'address.list',
   'address.setPreference',

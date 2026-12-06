@@ -340,6 +340,27 @@ describe('trash lifecycle and address preferences through the router', () => {
     expect(listMail(database, { folder: 'trash' }).rows).toEqual([])
   })
 
+  it('permanently removes a live mail, cleans its files and audits the confirmed write', async () => {
+    const database = freshDatabase()
+    seed(database)
+    database.prepare(`INSERT INTO attachments (id, email_id, resend_attachment_id, filename, local_path, created_at)
+                      VALUES ('a', 'm0', 'ra', 'doc.pdf', '/mock/doc.pdf', 'now')`).run()
+    const repository = createMailRepository({ database })
+    const unlinkFile = vi.fn(async () => {})
+    const router = createIpcRouter(createMailFlagHandlers({
+      repository, unlinkFile, audit: createAuditWriter({ database }),
+    }), logger)
+    expect(await router('mail.permanentDelete', { id: 'm0' })).toEqual({ ok: true, data: { filesDeleted: 1 } })
+    expect(unlinkFile).toHaveBeenCalledWith('/mock/doc.pdf')
+    expect(repository.knownIds().has('re-0')).toBe(true)
+    expect(database.prepare('SELECT id FROM received_emails WHERE id = ?').get('m0')).toBeUndefined()
+    expect(database.prepare('SELECT * FROM attachments WHERE email_id = ?').get('m0')).toBeUndefined()
+    expect(database.prepare('SELECT * FROM email_recipients WHERE email_id = ?').get('m0')).toBeUndefined()
+    expect(database.prepare('SELECT actor, target FROM audit_logs WHERE action = ?').get('mail.permanentDelete'))
+      .toEqual({ actor: 'user', target: 'm0' })
+    expect(await router('mail.permanentDelete', { id: 'm0' })).toMatchObject({ ok: false, error: { code: 'RECEIVE_FAILED' } })
+  })
+
   it('persists address pin and hide preferences via address.setPreference', async () => {
     const database = freshDatabase('ipc-address-pref-')
     seed(database, 4) // a@inbox.test (m0,m2), b@inbox.test (m1,m3)

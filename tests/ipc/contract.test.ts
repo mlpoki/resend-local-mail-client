@@ -53,6 +53,7 @@ const SECTION_5_CHANNELS = [
   'mail.setFlags',
   'mail.softDelete',
   'mail.restore',
+  'mail.permanentDelete',
   'mail.emptyTrash',
   'address.list',
   'address.setPreference',
@@ -88,7 +89,7 @@ describe('preload whitelist', () => {
     // Two independent spellings of one list: this is what makes the transcription above load-bearing
     // rather than a second copy nobody reads.
     expect([...IPC_CHANNELS].sort()).toEqual([...SECTION_5_CHANNELS].sort())
-    expect(IPC_CHANNELS).toHaveLength(35)
+    expect(IPC_CHANNELS).toHaveLength(36)
   })
 
   it('has a Zod input schema for every whitelisted channel', () => {

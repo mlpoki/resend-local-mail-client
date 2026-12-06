@@ -43,6 +43,7 @@ export type AuditAction =
   | 'mail.setFlags'
   | 'mail.softDelete'
   | 'mail.restore'
+  | 'mail.permanentDelete'
   | 'mail.emptyTrash'
   | 'address.setPreference'
   /**

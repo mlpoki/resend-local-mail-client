@@ -236,7 +236,9 @@ type Result<T> = Ok<T> | Err;
 | `mail.softDelete` | `{ id }` | `void` |
 | `mail.restore` | `{ id }` | `void` |
 | `mail.emptyTrash` | — | `{ removed, filesDeleted }` |
+| `mail.permanentDelete` | `{ id }` | `{ filesDeleted }`（随 #14.8 落地，写墓碑防同步复活，总计 36 条通道） |
 | `address.list` | — | `{ address, count, lastReceivedAt }[]` |
+| `address.setPreference` | `{ address, isPinned?, isHidden? }` | `AddressSummary[]`（14.7 落地） |
 | `attachment.download` | `{ attachmentId }` | `{ localPath }` |
 | `attachment.reveal` | `{ attachmentId }` | `void` |
 | `outbound.draft` | `OutboundDraft` | `{ id }` |
@@ -260,8 +262,8 @@ type Result<T> = Ok<T> | Err;
 
 三条附带约定：
 
-- `mail.list` 的 `folder` 只取 `inbox | archived | starred | trash`，全部作用于 `received_emails`。已发送与草稿走 `outbound.list`，不并入 `mail.list`——否则同一通道要返回两种行形状。
-- `AppSettings` 字段：`pollVisibleSeconds`（10–600，默认 10）、`pollBackgroundSeconds`（0–1800，0 表示失焦不轮询；后台默认 60，见 ADR-0005 2026-12-01 修订）、`syncOnLaunch`、`dailyFullScan`、`closeToTray`、`launchOnStartup`、`notifyOnNewMail`、`notifyOnlyWhenHidden`、`notifySound`（`off`/`system`/`custom`）。主进程按范围 clamp 后再落库。
+- `mail.list` 的 `folder` 只取 `inbox | unread | archived | starred | trash`，全部作用于 `received_emails`。已发送与草稿走 `outbound.list`，不并入 `mail.list`——否则同一通道要返回两种行形状。
+- `AppSettings` 字段：`pollVisibleSeconds`（10–600，默认 10）、`pollBackgroundSeconds`（0–1800，0 表示失焦不轮询；后台默认 60，见 ADR-0005 2026-12-01 修订）、`syncOnLaunch`、`dailyFullScan`、`autoDownloadAttachments`（默认 `true`）、`closeToTray`、`launchOnStartup`、`notifyOnNewMail`、`notifyOnlyWhenHidden`、`notifySound`（`off`/`system`/`custom`）。主进程按范围 clamp 后再落库。
 - 通知音效的路径由主进程独占：`settings.pickSound` 打开文件对话框，在主进程保存路径并仅返回 `{ filename }` 供设置页展示，绝不暴露绝对路径；渲染进程需要播放时调 `settings.soundData` 拿 `data:` URI，或调 `settings.pickSound` 选新文件。`settings.set` 不接受路径，避免渲染进程指定任意文件（§7.2）。
 - 开机自启写注册表 `HKCU\...\Run`，值只能是当前可执行文件路径；打包前后路径不同，dev 下不启用，只在打包验收里测。
 - 入参未通过 Zod 校验时返回 `INVALID_ARGUMENT`，不进 `core/`。
@@ -316,7 +318,7 @@ refs = headers.References（逆序）
 1. `receiving.get()` 取 `html` / `text` / `headers`。
 2. `search_text` = `text`，没有则 HTML 去标签。
 3. `cid:` 图片在入库事务后下载并转 `data:` URI 存储，单图上限 5 MB。
-4. 远程图片不动，渲染时替换为占位符。
+4. 远程图片默认允许在沙箱 iframe 内按原宽高比加载（`normaliseImageDimensions` 防止内联固定尺寸压扁图片），不再强替换为占位符。
 
 ### 6.3 回复
 
@@ -347,11 +349,17 @@ draft →（用户确认）→ sending → accepted | failed | unknown
 ### 6.5 删除与清空
 
 ```text
-softDelete: deleted_at = now()
-restore:    deleted_at = NULL
-emptyTrash: 事务删除 DB 行 → 收集附件路径 → 后台逐个删文件（失败重试 3 次）
-            → 启动时扫描 attachments 目录中的孤儿文件并清理
+softDelete:      deleted_at = now()
+restore:         deleted_at = NULL
+permanentDelete: 事务写 deleted_email_tombstones(resend_email_id) + 删除 DB 行
+                 → 收集附件路径 → 后台逐个删文件（失败重试 3 次）
+emptyTrash:      事务批量写 deleted_email_tombstones + 删除回收站 DB 行
+                 → 事务外执行 VACUUM 回收数据库空闲页
+                 → 收集附件路径 → 后台逐个删文件（失败重试 3 次）
+                 → 启动时扫描 attachments 目录中的孤儿文件并清理
 ```
+
+同步器 `knownIds()` 查询 `received_emails UNION deleted_email_tombstones`，确保已彻底删除或清空的邮件在后续增量或全量同步中永不重新拉回。
 
 ### 6.6 备份与恢复
 

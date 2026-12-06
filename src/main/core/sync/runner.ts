@@ -314,6 +314,8 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
 
             try {
               const detail = await fetchDetail(item.resendEmailId)
+              // The user may have deleted a failed row while its retry was fetching.
+              if (repository.isPermanentlyDeleted(item.resendEmailId)) continue
               const saved = repository.saveInbound(detail)
               if (saved.inserted) {
                 inserted += 1
@@ -329,6 +331,7 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
             } catch (error) {
               // Rule 1: isolate the mail, keep the round. Recording the summary is
               // what makes the row visible as "内容未同步" with a retry (§8).
+              if (repository.isPermanentlyDeleted(item.resendEmailId)) continue
               failed += 1
               logger?.warn({
                 operation: 'sync.get.failed',

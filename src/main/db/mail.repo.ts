@@ -42,6 +42,7 @@ import type { InboundAttachmentRef, InboundDetail, InboundSummary } from '../res
 
 export interface MailRepositoryOptions {
   database: MailDatabase
+  warn?: (error: unknown) => void
   /** Injected so tests are not clock-dependent. */
   now?: () => Date
   /** Injected for the same reason. */
@@ -151,6 +152,7 @@ export interface MailRepository {
   softDelete(id: string): void
   /** Clears `deleted_at`, returning a trashed mail to its original live flags/folder. */
   restore(id: string): void
+  permanentDelete(id: string): { deletedCount: number; attachmentPaths: string[] }
   /** Permanently removes all trashed mails and returns their downloaded attachment paths. */
   emptyTrash(): { deletedCount: number; attachmentPaths: string[] }
   /**
@@ -170,6 +172,7 @@ export interface MailRepository {
    * to re-derive whether it is a problem yet.
    */
   knownIds(): Set<string>
+  isPermanentlyDeleted(resendEmailId: string): boolean
 }
 
 /** One `received_emails` row, as this module reads it back. */
@@ -196,6 +199,7 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
   const now = options.now ?? (() => new Date())
   const newId = options.newId ?? (() => randomUUID())
 
+  const tombstone = database.prepare('SELECT 1 FROM deleted_email_tombstones WHERE resend_email_id = ?')
   const findStatement = database.prepare(
     'SELECT id, resend_email_id, thread_id, sync_status FROM received_emails WHERE resend_email_id = ?',
   )
@@ -567,9 +571,14 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
       return result
     },
 
+    isPermanentlyDeleted(resendEmailId) {
+      return tombstone.get(resendEmailId) !== undefined
+    },
+
     knownIds() {
       const rows = database
-        .prepare("SELECT resend_email_id FROM received_emails WHERE sync_status IN ('complete','partial')")
+        .prepare(`SELECT resend_email_id FROM received_emails WHERE sync_status IN ('complete','partial')
+                  UNION SELECT resend_email_id FROM deleted_email_tombstones`)
         .all() as { resend_email_id: string }[]
       return new Set(rows.map((row) => row.resend_email_id))
     },
@@ -639,14 +648,46 @@ export function createMailRepository(options: MailRepositoryOptions): MailReposi
       }
     },
 
-    emptyTrash() {
+    permanentDelete(id) {
       try {
         return database.transaction(() => {
+          database.prepare(
+            `INSERT OR IGNORE INTO deleted_email_tombstones (resend_email_id, deleted_at)
+             SELECT resend_email_id, ? FROM received_emails WHERE id = ?`,
+          ).run(now().toISOString(), id)
+          const attachmentPaths = database.prepare(
+            "SELECT local_path FROM attachments WHERE email_id = ? AND local_path <> ''",
+          ).pluck().all(id) as string[]
+          const { changes } = database.prepare('DELETE FROM received_emails WHERE id = ?').run(id)
+          if (!changes) throw new AppErrorException('RECEIVE_FAILED', `Mail not in the archive: ${id}`)
+          return { deletedCount: changes, attachmentPaths }
+        })()
+      } catch (error) {
+        if (error instanceof AppErrorException) throw error
+        throw new AppErrorException('DATABASE_ERROR', 'Could not permanently delete mail')
+      }
+    },
+
+    emptyTrash() {
+      try {
+        const outcome = database.transaction(() => {
+          database.prepare(
+            `INSERT OR IGNORE INTO deleted_email_tombstones (resend_email_id, deleted_at)
+             SELECT resend_email_id, ? FROM received_emails WHERE deleted_at IS NOT NULL`,
+          ).run(now().toISOString())
           const rows = trashedAttachmentPathsStatement.all() as { local_path: string }[]
           const attachmentPaths = rows.map((row) => row.local_path)
           const result = emptyTrashStatement.run()
           return { deletedCount: result.changes, attachmentPaths }
         })()
+        if (outcome.deletedCount > 0) {
+          try {
+            database.exec('VACUUM')
+          } catch (error) {
+            options.warn?.(error)
+          }
+        }
+        return outcome
       } catch (error) {
         if (error instanceof AppErrorException) throw error
         throw new AppErrorException('DATABASE_ERROR', 'Could not empty trash')

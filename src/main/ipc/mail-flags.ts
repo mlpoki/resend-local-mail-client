@@ -1,4 +1,4 @@
-import type { MailGetInput, MailSetFlagsInput } from '../../shared/schemas/mail'
+import type { MailGetInput, MailPermanentDeleteInput, MailPermanentDeleteOutput, MailSetFlagsInput } from '../../shared/schemas/mail'
 import { auditAction, type AuditWarnLogger, type AuditWriter } from '../core/audit'
 import type { MailRepository } from '../db/mail.repo'
 import type { IpcHandlerMap } from './registry'
@@ -40,6 +40,21 @@ export interface MailFlagHandlerDeps {
 export function createMailFlagHandlers(deps: MailFlagHandlerDeps): IpcHandlerMap {
   const { repository, audit, logger, unlinkFile } = deps
 
+  async function deleteFiles(paths: string[]): Promise<number> {
+    let filesDeleted = 0
+    if (unlinkFile) {
+      for (const path of paths) {
+        try {
+          await unlinkFile(path)
+          filesDeleted++
+        } catch {
+          // Missing or locked files do not roll back the committed database deletion.
+        }
+      }
+    }
+    return filesDeleted
+  }
+
   return {
     'mail.setFlags': (input): void => {
       const { id } = input as MailSetFlagsInput
@@ -71,17 +86,16 @@ export function createMailFlagHandlers(deps: MailFlagHandlerDeps): IpcHandlerMap
         result: 'ok',
       })
     },
+    'mail.permanentDelete': async (input): Promise<MailPermanentDeleteOutput> => {
+      const { id } = input as MailPermanentDeleteInput
+      const outcome = repository.permanentDelete(id)
+      const filesDeleted = await deleteFiles(outcome.attachmentPaths)
+      auditAction(audit, logger, { action: 'mail.permanentDelete', actor: 'user', target: id, result: 'ok' })
+      return { filesDeleted }
+    },
     'mail.emptyTrash': async (): Promise<{ deletedCount: number }> => {
       const outcome = repository.emptyTrash()
-      if (unlinkFile !== undefined) {
-        for (const filePath of outcome.attachmentPaths) {
-          try {
-            await unlinkFile(filePath)
-          } catch {
-            // Best-effort cleanup of already-deleted or missing local files.
-          }
-        }
-      }
+      await deleteFiles(outcome.attachmentPaths)
       auditAction(audit, logger, {
         action: 'mail.emptyTrash',
         actor: 'user',

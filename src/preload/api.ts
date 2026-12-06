@@ -3,7 +3,7 @@ import type { InvokeIpc } from '../shared/ipc'
 import type { CredentialSetInput } from '../shared/schemas/credential'
 import type { DomainCreateInput, DomainVerifyInput } from '../shared/schemas/domain'
 import type { SyncRunInput } from '../shared/schemas/sync'
-import type { MailListInput, MailSetFlagsInput, MailGetInput } from '../shared/schemas/mail'
+import type { MailListInput, MailSetFlagsInput, MailGetInput, MailPermanentDeleteInput } from '../shared/schemas/mail'
 import type { MailOpenLinkInput } from '../shared/schemas/link'
 import type {
   AttachmentDownloadInput,
@@ -52,6 +52,7 @@ export function createApi(invoke: InvokeIpc) {
       setFlags: (input: MailSetFlagsInput) => invoke('mail.setFlags', input),
       softDelete: (input: MailGetInput) => invoke('mail.softDelete', input),
       restore: (input: MailGetInput) => invoke('mail.restore', input),
+      permanentDelete: (input: MailPermanentDeleteInput) => invoke('mail.permanentDelete', input),
       emptyTrash: () => invoke('mail.emptyTrash'),
     },
     address: {
