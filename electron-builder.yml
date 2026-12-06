@@ -1,3 +1,4 @@
+# Keep in sync with APP_USER_MODEL_ID in src/main/window.ts.
 appId: com.resend.localmail
 extraMetadata:
   productName: Resend Local Mail
@@ -26,4 +27,6 @@ nsis:
   deleteAppDataOnUninstall: false
 portable:
   artifactName: Resend-Local-Mail-${version}-${arch}-portable.${ext}
+  # electron-builder 26.18 uses a per-launch NSIS plugin directory for true.
+  unpackDirName: true
   useZip: true

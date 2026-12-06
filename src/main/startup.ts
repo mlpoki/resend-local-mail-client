@@ -1,11 +1,12 @@
 /**
  * Launch-on-startup management for Windows (`HKCU\...\Run` via Electron's `setLoginItemSettings`).
  *
- * Disabled in development mode (`!isPackaged`) so `electron.exe` is never registered
- * in the developer's Windows Run key (`docs/v1-scope.md` §5).
+ * Only the installed app manages its Windows Run entry. The development
+ * runtime and the portable app must leave the installed entry alone.
  */
 export interface StartupDeps {
   isPackaged: boolean
+  isPortable?: boolean
   platform?: NodeJS.Platform
   execPath: string
   setLoginItemSettings: (options: { openAtLogin: boolean; path: string }) => void
@@ -13,7 +14,7 @@ export interface StartupDeps {
 
 export type StartupApplyResult =
   | { applied: true }
-  | { applied: false; reason: 'dev' | 'unsupported-platform' }
+  | { applied: false; reason: 'dev' | 'portable' | 'unsupported-platform' }
 
 export function applyLaunchOnStartup(
   enabled: boolean,
@@ -25,6 +26,9 @@ export function applyLaunchOnStartup(
   }
   if (!deps.isPackaged) {
     return { applied: false, reason: 'dev' }
+  }
+  if (deps.isPortable) {
+    return { applied: false, reason: 'portable' }
   }
 
   deps.setLoginItemSettings({

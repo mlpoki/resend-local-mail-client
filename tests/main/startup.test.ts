@@ -47,6 +47,21 @@ describe('launchOnStartup', () => {
     })
   })
 
+  it.each([true, false])('preserves the installed login item from portable mode (enabled: %s)', (enabled) => {
+    const setLoginItemSettings = vi.fn()
+
+    const result = applyLaunchOnStartup(enabled, {
+      isPackaged: true,
+      isPortable: true,
+      platform: 'win32',
+      execPath: 'C:\\Temp\\Resend Local Mail.exe',
+      setLoginItemSettings,
+    })
+
+    expect(result).toEqual({ applied: false, reason: 'portable' })
+    expect(setLoginItemSettings).not.toHaveBeenCalled()
+  })
+
   it('skips on non-win32 platforms', () => {
     const setLoginItemSettings = vi.fn()
 

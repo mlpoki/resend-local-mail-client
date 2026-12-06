@@ -4,9 +4,11 @@
 
 ```powershell
 pnpm install --frozen-lockfile
-pnpm typecheck
-pnpm test
-pnpm build
+if ($LASTEXITCODE -ne 0) { throw '依赖安装失败' }
+foreach ($check in 'typecheck','test','build') {
+  pnpm $check
+  if ($LASTEXITCODE -ne 0) { throw "pnpm $check 失败" }
+}
 $suites = 'credentials','credentials:edge','domains','sync','mail-list','attachments','mail-detail','identities','outbound','compose','tray'
 foreach ($suite in $suites) {
   pnpm "e2e:$suite"
@@ -18,7 +20,7 @@ pnpm dist
 `pnpm dist` 会重新构建应用，用现有蓝底信封 Logo 生成 `build/icon.ico`，并在 `%LOCALAPPDATA%\ResendLocalMail\dist` 生成以下两个分发文件。NSIS 会在输出目录执行临时程序来生成卸载器。本机从项目目录运行该程序会报临时文件错误，使用用户本地目录可正常生成。两种版本均包含 Electron 与 SQLite 运行时。
 
 - `Resend-Local-Mail-1.0.0-x64-setup.exe` 是带向导的 NSIS 安装包。可更改安装目录，向导会创建桌面及开始菜单快捷方式。
-- `Resend-Local-Mail-1.0.0-x64-portable.exe` 是免安装单文件。运行时解包到临时目录，应用数据使用 Windows 当前用户的 `%APPDATA%\Resend Local Mail`。
+- `Resend-Local-Mail-1.0.0-x64-portable.exe` 是免安装单文件。每次运行会解包到独立临时目录，应用数据使用 Windows 当前用户的 `%APPDATA%\Resend Local Mail`。开机自启由安装版注册。
 
 ## 成品验收
 

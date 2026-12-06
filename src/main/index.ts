@@ -195,8 +195,8 @@ function syncStartupRegistration(enabled: boolean): void {
   lastLaunchOnStartup = enabled
   const outcome = applyLaunchOnStartup(enabled, {
     isPackaged: app.isPackaged,
-    // The portable launcher extracts Electron to a temporary directory.
-    execPath: process.env['PORTABLE_EXECUTABLE_FILE'] ?? process.execPath,
+    isPortable: process.env['PORTABLE_EXECUTABLE_FILE'] !== undefined,
+    execPath: process.execPath,
     setLoginItemSettings: (options) => app.setLoginItemSettings(options),
   })
   if (!outcome.applied) {
