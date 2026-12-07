@@ -14,7 +14,6 @@
   },
   "include": [
     "electron.vite.config.ts",
-    "spikes/**/*.ts",
     "scripts/**/*.ts",
     "src/main/**/*.ts",
     "src/preload/**/*.ts",

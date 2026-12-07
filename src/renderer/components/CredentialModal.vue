@@ -134,7 +134,7 @@ async function confirmClear(): Promise<void> {
             <span class="modal-badge"><AppIcon name="key" /></span>
             <div>
               <h2 id="credential-modal-title">凭据管理</h2>
-              <p class="modal-subtitle">API Key 已安全加密保存于本机 DPAPI，仅留在主进程。</p>
+              <p class="modal-subtitle">API Key 已通过 Windows 系统密钥保护加密保存在本机。</p>
             </div>
           </div>
           <button

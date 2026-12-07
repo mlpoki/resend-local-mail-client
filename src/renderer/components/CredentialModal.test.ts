@@ -88,7 +88,7 @@ describe('CredentialModal', () => {
 
   it('validates empty API key submission inline', async () => {
     active = await mountModal()
-    expect(active.root.textContent).toContain('DPAPI')
+    expect(active.root.textContent).toContain('Windows 系统密钥保护')
 
     active.query('credential-modal-save').click()
     await flush()

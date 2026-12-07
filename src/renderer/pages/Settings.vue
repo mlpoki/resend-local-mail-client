@@ -172,7 +172,7 @@ async function onSoundChange(value: string | number): Promise<void> {
           data-testid="toggle-launch-on-startup"
           @change="onToggle('launchOnStartup', $event)"
         />
-        <span>开机自动启动（仅 Windows 打包安装版生效，开发模式下不写注册表）</span>
+        <span>开机自动启动</span>
       </label>
     </section>
 
