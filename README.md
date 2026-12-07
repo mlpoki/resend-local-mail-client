@@ -6,13 +6,21 @@
 
 ## 界面预览
 
-| 收件箱与侧栏导航 | 深色主题与自定义背景 |
-| :---: | :---: |
-| ![收件箱](docs/screenshots/inbox.png) | ![深色外观](docs/screenshots/dark-theme.png) |
+### 收件箱与侧栏导航
 
-| 邮件详情与安全阅读 | 写信与多身份回复 |
-| :---: | :---: |
-| ![邮件详情](docs/screenshots/detail.png) | ![写信回复](docs/screenshots/compose.png) |
+![收件箱与侧栏导航](docs/screenshots/inbox.png)
+
+### 深色主题与自定义背景
+
+![深色主题与自定义背景](docs/screenshots/dark-theme.png)
+
+### 邮件详情与安全阅读
+
+![邮件详情与安全阅读](docs/screenshots/detail.png)
+
+### 写信与多身份回复
+
+![写信与多身份回复](docs/screenshots/compose.png)
 
 ## 核心特性
 
